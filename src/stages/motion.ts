@@ -52,13 +52,16 @@ async function animate(
   premium: boolean,
 ): Promise<{ url: string; model: string } | null> {
   const cheapWait = waitCap(180_000, 150_000);
-  const cheap = requestClip(tracer, name, imageUrl, prompt, seconds, false, cheapWait).then((url) => ({ url, model: MODELS.imageToVideoCheap }));
-  if (!premium) return within(cheap, cheapWait);
+  // Every racer must handle its own failure: if the other one answers first, an unhandled
+  // rejection here would crash the whole run (this is what killed all three paid runs).
+  const settle = <T,>(p: Promise<T>): Promise<T | null> => p.catch(() => null);
+  const cheap = settle(requestClip(tracer, name, imageUrl, prompt, seconds, false, cheapWait).then((url) => ({ url, model: MODELS.imageToVideoCheap })));
+  if (!premium) return within(cheap, cheapWait).then((r) => r ?? null);
   const klingWait = waitCap(240_000, 150_000);
-  const kling = requestClip(tracer, name, imageUrl, prompt, seconds, true, klingWait).then((url) => ({ url, model: MODELS.imageToVideo }));
+  const kling = settle(requestClip(tracer, name, imageUrl, prompt, seconds, true, klingWait).then((url) => ({ url, model: MODELS.imageToVideo })));
   const best = await within(kling, klingWait);
   if (best) return best;
-  return within(cheap, Math.max(5_000, waitCap(60_000, 120_000)));
+  return within(cheap, Math.max(5_000, waitCap(60_000, 120_000))).then((r) => r ?? null);
 }
 
 /**
