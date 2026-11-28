@@ -1,6 +1,6 @@
 import { ANTI_SLOP } from "../antislop.js";
 import type { Concept, ConceptScore, ConceptStageInput } from "../contracts.js";
-import { formatChecks } from "./directions.js";
+import { formatChecks, onScreenAssets } from "./directions.js";
 import { productionContext } from "./pitch.js";
 
 const criteria = ["hook", "specificity", "surprise", "feasibility", "briefFit"] as const;
@@ -47,7 +47,7 @@ export const criticSystem = `You are an independent film editor deciding what to
 
 Judge each opening as a tired viewer scrolling on mute at 1 a.m. If they would swipe in the first 2.5 seconds, estimate when and why. Otherwise use null and say what keeps them watching. Then check what makes the film specific to the product, whether it repeats the listed tropes, whether it uses the available verified references accurately, and whether its essential actions fit the production budget. The renderer can combine real images, code-drawn scenes and generated frames. Allow subtle motion where the budget has an image-to-video slot, and check that the idea still works if that shot stays a still.
 
-Return one review per candidate. Use integer scores 0–10, where 5 is adequate and 9 is rare. Hook is immediate visual curiosity. Specificity is product truth used in the action. Surprise is a memorable turn. Feasibility is what can be made in the stated production budget. Brief fit is the objective and factual accuracy. Set briefFit to 2 or lower for unsupported claims or fabricated demos. Apply each formatCheck to the described timings and framing. Limit swipeReason and notes to one short sentence each, focusing notes on the strongest objection or fix.
+Return one review per candidate. Use integer scores 0–10, where 5 is adequate and 9 is rare. Hook is immediate visual curiosity. Specificity is product truth used in the action. Surprise is a memorable turn. Feasibility is what can be made in the stated production budget. Give a higher feasibility score when a UI or collage beat uses appropriate on-screen reference indexes, or when it specifies a workable code or stills treatment with the assets available. Lower it when a key action depends on a missing or reference-only asset. Brief fit is the objective and factual accuracy. Set briefFit to 2 or lower for unsupported claims or fabricated demos. Apply each formatCheck to the described timings and framing. Limit swipeReason and notes to one short sentence each, focusing notes on the strongest objection or fix.
 
 ${ANTI_SLOP}`;
 
@@ -60,6 +60,7 @@ export function criticPrompt(input: ConceptStageInput, candidates: Concept[], fa
     production: productionContext(input.budget),
     overusedTropes: input.research.overusedTropes ?? [],
     references: input.research.references?.map(({ description, onScreen }, index) => ({ index, description, onScreen })) ?? [],
+    onScreenAssets: onScreenAssets(input),
     candidates: candidates.map(({ archetype, title, logline, hook, beats, visualLanguage, onScreenText, factsUsed }, index) => ({
       id: String.fromCharCode(65 + index), title, logline, hook, beats, visualLanguage, onScreenText, factsUsed,
       formatCheck: formatChecks[archetype],

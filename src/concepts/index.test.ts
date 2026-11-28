@@ -93,6 +93,7 @@ function modelResponse(value: unknown) {
 function examplePitch(branch: Branch) {
   return {
     sourceBrief: branch.genre ? "Stage the brief as a tiny rehearsal." : "",
+    categoryLabels: ["meeting notepad", "note-taking app"],
     archetype: branch.archetype ?? "ui-demo",
     title: branch.id,
     logline: "A note turns a muddled handover into a clear action.",
@@ -117,6 +118,10 @@ test("a seed replays distinct genre, format and constraint draws", () => {
   for (const key of ["archetype", "genre", "constraint"] as const) {
     assert.equal(new Set(first.slice(1).map((branch) => branch[key])).size, 3);
   }
+  assert.equal(first.filter(({ antiBrief }) => antiBrief).length, 1);
+  assert.equal(first.find(({ antiBrief }) => antiBrief)?.antiBrief?.trope, null);
+  input.research.overusedTropes = ["Calendar montage"];
+  assert.equal(drawBranches(input).find(({ antiBrief }) => antiBrief)?.antiBrief?.trope, "Calendar montage");
 });
 
 test("format routing cites brief evidence while preserving format variety", () => {
@@ -124,11 +129,20 @@ test("format routing cites brief evidence while preserving format variety", () =
   const route = routeFormats(input);
   assert.deepEqual(route, {
     id: "software", preferred: ["ui-demo", "kinetic-typography", "micro-story"], cues: ["ai notepad"],
+    assets: { count: 0, uiIndexes: [], collageIndexes: [] },
   });
   const draws = Array.from({ length: 256 }, (_, seed) => drawBranches({ ...input, seed })[1].archetype);
   assert.equal(new Set(draws).size, Object.keys(formats).length);
   const preferredCount = draws.filter((archetype) => archetype && route.preferred.includes(archetype)).length;
   assert.ok(preferredCount > draws.length / 2);
+  input.research.references = [
+    { path: "style.png", kind: "ui", description: "Reference-only screen", onScreen: false },
+    { path: "notes.png", kind: "ui", description: "Approved screenshot", onScreen: true },
+    { path: "product.png", kind: "product", description: "Approved product shot", onScreen: true },
+  ];
+  assert.deepEqual(routeFormats(input).assets, { count: 2, uiIndexes: [1], collageIndexes: [2] });
+  const withScreenshot = Array.from({ length: 256 }, (_, seed) => drawBranches({ ...input, seed })[1].archetype);
+  assert.ok(withScreenshot.filter((format) => format === "ui-demo").length > draws.filter((format) => format === "ui-demo").length);
 });
 
 test("the production contract accepts 12–25 seconds and rejects voiceover reliance", () => {
@@ -137,7 +151,7 @@ test("the production contract accepts 12–25 seconds and rejects voiceover reli
   const pitch = examplePitch(branch);
   const facts = input.research.facts;
   for (const durationSec of [12, 25]) {
-    assert.equal(parsePitch({ ...pitch, durationSec }, branch, facts).durationSec, durationSec);
+    assert.equal(parsePitch({ ...pitch, durationSec }, branch, facts).concept.durationSec, durationSec);
   }
   for (const durationSec of [11, 26]) {
     assert.throws(() => parsePitch({ ...pitch, durationSec }, branch, facts), /breaks the assigned format/);
@@ -224,6 +238,7 @@ test("pitches overlap and one failed branch does not prevent selection", { timeo
   assert.equal(result.chosen.id, "seeded-1");
   assert.equal(result.candidates.length, 3);
   assert.equal(result.scores.find(({ conceptId }) => conceptId === "original")?.total, 34);
+  assert.equal(result.scores.find(({ conceptId }) => conceptId === "original")?.specificity, 4);
   assert.equal(result.scores.find(({ conceptId }) => conceptId === "seeded-1")?.total, 30);
   assert.match(result.scores[0].notes, /Swipe estimate: 1\.4s.*Cliché penalty: -4.*not-just construction.*Blind brand test: unclear/);
   assert.equal(steps.filter(({ name }) => name === "concept-pitch").length, 4);
@@ -255,12 +270,31 @@ test("the blind brand test redacts model codes and brand variants while keeping 
   const prompt = brandTestPrompt(brief, [{ ...chosen,
     hook: "A sound is recorded on the EP–133 and the KO II repeats it on a pad.",
     beats: ["The Teenage Engineering sampler is shown.", "The pad triggers a sample."],
-    onScreenText: [brief.name, "teenage.engineering"],
+    onScreenText: [brief.name, "teenage.engineering", "A giveaway caption"],
     sourceBrief: "Do not send the source brief.",
-  }]);
-  assert.doesNotMatch(prompt, /Teenage Engineering|EP[–-]133|KO II|teenage\.engineering|source brief/i);
+  }], ["sampler"]);
+  assert.doesNotMatch(prompt, /Teenage Engineering|EP[–-]133|KO II|teenage\.engineering|source brief|sampler|giveaway caption/i);
   assert.match(prompt, /triggers a sample/);
   assert.match(prompt, /\[BRAND\]/);
+});
+
+test("a successful blind judge can eliminate every generic pitch", async (t) => {
+  const { input } = fixture("fast");
+  setKey(t, "mock-key-for-tests");
+  mockRequest = (init) => {
+    const { prompt } = bodyOf(init);
+    if (prompt.branch) return modelResponse(examplePitch(prompt.branch));
+    if (prompt.storyboards) return modelResponse({ reviews: ["A", "B"].map((conceptId) => ({
+      conceptId, verdict: "unclear", advertisedThing: "Unclear", evidence: "The scene has no specific action.",
+    })) });
+    return modelResponse({ reviews: ["A", "B"].map((conceptId) => ({
+      conceptId, hook: 8, specificity: 8, surprise: 8, feasibility: 8, briefFit: 8,
+      swipeAtSec: null, swipeReason: "The opening is clean.", notes: "A tight ending.",
+    })) });
+  };
+  const result = await selectConcept(input);
+  assert.equal(result.chosen.id, "fallback");
+  assert.match(result.rationale, /blind visual test/);
 });
 
 test("fast budget uses two pitches and retains a candidate if the critic fails", async (t) => {
