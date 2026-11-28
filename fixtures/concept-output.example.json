@@ -1,0 +1,39 @@
+{
+  "chosen": {
+    "id": "c2",
+    "archetype": "music-video",
+    "title": "Twelve Pads, One Breath",
+    "logline": "A beat is built live from sounds recorded on the EP-133's own mic, ending as a finished loop in 20 seconds.",
+    "hook": "Extreme close-up: a thumb presses a pad and the segmented display jumps from 000 to 120 BPM on the first kick.",
+    "beats": [
+      "Mic captures a mug tap; it becomes the kick",
+      "Pressure on a pad bends the sample's pitch",
+      "Punch-in FX stutters the loop on the drop",
+      "Pull back: the whole studio fits in one hand"
+    ],
+    "visualLanguage": "Hard top light on matte grey plastic, 100mm macro, orange accents only on the pressed pad and display digits",
+    "audio": {
+      "voiceover": false,
+      "music": "The beat being built on screen, layered shot by shot",
+      "sfx": "Dry pad clicks, mic room tone"
+    },
+    "onScreenText": ["record anything", "play it back", "K.O. II"],
+    "factsUsed": ["built-in microphone", "pressure-sensitive pads", "punch-in effects", "segmented display"],
+    "durationSec": 20,
+    "aspectRatio": "9:16"
+  },
+  "candidates": [],
+  "scores": [
+    {
+      "conceptId": "c2",
+      "hook": 8,
+      "specificity": 9,
+      "surprise": 6,
+      "feasibility": 7,
+      "briefFit": 9,
+      "total": 39,
+      "notes": "Example only"
+    }
+  ],
+  "rationale": "Example fixture used by the stub; not a real selection."
+}
