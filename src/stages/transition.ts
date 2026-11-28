@@ -2,7 +2,7 @@
  * One generated transition between two approved frames, via Kling v4's
  * documented start/end-frame route (kling/v4/image-to-video: start_image_url +
  * end_image_url; Flash doesn't take an end frame). ~$0.157/s × 3s ≈ $0.47, so it
- * only runs on premium or with NSA_TRANSITION=1, at most once per film. On any
+ * only runs with NSA_TRANSITION=1, at most once per film. On any
  * failure the two shots stay as they were (hard cut between stills/clips).
  */
 import { join } from "node:path";
@@ -30,8 +30,10 @@ export async function makeTransition(
   tracer: Tracer,
   fallbacks: string[],
 ): Promise<{ shots: RenderedShot[]; log: TransitionLog }> {
-  const enabled = budget === "premium" || process.env.NSA_TRANSITION === "1";
-  if (!enabled || budget === "draft") return { shots, log: { enabled: false, reason: "off (premium or NSA_TRANSITION=1 only)" } };
+  // Opt-in only. First measured run (Nike, premium): 178s latency, $0.47, and the
+  // contact-sheet review froze it at 1.4s for morphing — not worth it by default.
+  const enabled = process.env.NSA_TRANSITION === "1";
+  if (!enabled || budget === "draft") return { shots, log: { enabled: false, reason: "off (opt in with NSA_TRANSITION=1)" } };
 
   // Adjacent pair of generated frames; prefer the one that lands on the reveal.
   const pairs: number[] = [];

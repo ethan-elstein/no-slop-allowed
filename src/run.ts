@@ -73,7 +73,7 @@ async function main() {
     const pricesLoaded =
       budget === "draft"
         ? Promise.resolve()
-        : loadFalPrices([...Object.values(MODELS.image), "openrouter/router/vision", MODELS.imageToVideoCheap, MODELS.tts, MODELS.music, MODELS.musicPremium]);
+        : loadFalPrices([...Object.values(MODELS.image), "openrouter/router/vision", MODELS.imageToVideoCheap, MODELS.tts, MODELS.music, MODELS.musicPremium, MODELS.transition]);
     const res = await research(brief, outDir, tracer, { fresh: values["fresh-research"] });
     tracer.note("research", res);
     log(
