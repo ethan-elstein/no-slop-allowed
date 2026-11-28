@@ -430,8 +430,29 @@ export const Main: React.FC<CompositionProps> = (p) => {
       <Sequence from={from} durationInFrames={Math.round(p.endCardSec * p.fps)}>
         <EndCard p={p} />
       </Sequence>
-      {p.musicFile ? <Audio src={staticFile(p.musicFile)} volume={0.6} /> : null}
-      {p.voiceFile ? <Audio src={staticFile(p.voiceFile)} /> : null}
+      {p.voice.map((v, i) => (
+        <Sequence key={`vo-${i}`} from={Math.round(v.startSec * p.fps)} durationInFrames={Math.ceil((v.durationSec + 0.5) * p.fps)}>
+          <Audio src={staticFile(v.file)} volume={1} />
+        </Sequence>
+      ))}
+      {p.music ? <Audio src={staticFile(p.music.file)} volume={(f) => musicVolume(f, p)} /> : null}
     </AbsoluteFill>
   );
 };
+
+/** Music sits at 0.40, ducks to 0.12 under each voice line (with ~0.25s ramps), fades in and out. */
+function musicVolume(frame: number, p: CompositionProps): number {
+  const fps = p.fps;
+  const total = totalFrames(p);
+  const ramp = Math.round(0.25 * fps);
+  let duck = 0;
+  for (const v of p.voice) {
+    const a = v.startSec * fps;
+    const b = (v.startSec + v.durationSec) * fps;
+    const d = interpolate(frame, [a - ramp, a, b, b + ramp], [0, 1, 1, 0], { extrapolateLeft: "clamp", extrapolateRight: "clamp" });
+    duck = Math.max(duck, d);
+  }
+  const fadeIn = interpolate(frame, [0, 6], [0, 1], { extrapolateRight: "clamp" });
+  const fadeOut = interpolate(frame, [total - fps * 1.2, total - 2], [1, 0], { extrapolateLeft: "clamp", extrapolateRight: "clamp" });
+  return (0.4 - 0.28 * duck) * fadeIn * fadeOut;
+}
