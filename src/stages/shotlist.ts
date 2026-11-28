@@ -37,6 +37,7 @@ export async function makeShotList(
   const shotCount = Math.round(Math.min(18, Math.max(7, target / meanShot)));
   const refs = research.references ?? [];
   const genCap = GEN_CAP[budget];
+  const oneTake = style.archetype === "one-take";
 
   const list = await llmJson<ShotList>(tracer, {
     name: "shot-list",
@@ -61,7 +62,8 @@ ${SCENE_GUIDE}
 
 ${styleBrief(style)}
 
-PACE: this must feel fast. Write about ${shotCount} shots whose durations sum to ${target} seconds (each ${style.shotSec[0]}–${style.shotSec[1]}s), then a ${endCardSec}s end card. No shot lingers; every cut brings new information. Stay inside the style pack's scene limits — they are what make this film look different from the others.
+PACE: this must feel fast. Write about ${oneTake ? 5 : shotCount} shots whose durations sum to ${target} seconds (each ${style.shotSec[0]}–${style.shotSec[1]}s), then a ${endCardSec}s end card. No shot lingers; every cut brings new information. Stay inside the style pack's scene limits — they are what make this film look different from the others.
+${oneTake ? "Start the continuous move on a generated frame. Its opening beats may share the clip, then cut to a separately authored payoff. Plan readable backup coverage for the opening beats, using a UI change, relevant approved photo, split or kinetic type where suitable. The backup must still advance the story." : ""}
 - At most ${genCap} "gen" shots. ${refs.some((r) => r.onScreen) ? "Use the real on-screen reference images where they fit." : "There are no on-screen reference images, so lean on type/stat/ui scenes and gen."}
 - Shot 1 delivers the hook. Never open on a logo or a title card.
 - Overlay captions must not cover the picture. On image scenes (gen, photo, grid, ui) use a caption on at most one in three shots, max 4 words, and never "center": put it "top" or "bottom", wherever the frame is empty, so the product and subject stay fully visible. Never repeat what the image already says.
@@ -70,6 +72,7 @@ PACE: this must feel fast. Write about ${shotCount} shots whose durations sum to
 - refIndexes must be valid indexes into the reference list above.
 - Vary "background" across shots for rhythm (use at least two different roles), and don't repeat the same scene kind more than twice in a row.
 - Something must visibly change on screen in the first 2 seconds and at the payoff. A still with only a camera zoom or pan doesn't count as an action.
+- A UI beat under 1.4s should have one short input and an outcome of up to five words, so the viewer can read the change during the cut.
 - Give each shot a "beat": "hook" on shot 1, "reveal" on exactly one shot (the turn the film builds to; the music dips just before it), "payoff" optionally on the last shot. Leave other shots without a beat.
 
 Return:
@@ -98,10 +101,9 @@ Return:
   // Typography comes from the style pack, not the model.
   list.type = { family: "grotesk", case: style.case, weight: 800 };
 
-  // One-take format: shot 1 is the take's opening frame, every later shot continues the same move.
-  if (style.archetype === "one-take" && list.shots.length) {
-    list.shots = list.shots.slice(0, 5).map((s, i) => ({ ...s, kind: "gen", continues: i > 0, ...(i > 0 ? { imagePrompt: undefined } : {}) }));
-    if (!list.shots[0].imagePrompt) list.shots[0].imagePrompt = list.shots[0].purpose;
+  if (oneTake && list.shots.length) {
+    if (list.shots.length > 5) list.shots = [...list.shots.slice(0, 4), list.shots[list.shots.length - 1]];
+    list.shots[0] = { ...list.shots[0], kind: "gen", imagePrompt: list.shots[0].imagePrompt ?? list.shots[0].purpose };
   }
   // Screen-record format: UI fills the frame like a capture of the real app.
   if (style.archetype === "screen-record") {
@@ -113,20 +115,22 @@ Return:
   list.shots = list.shots.slice(0, 18).map((s, i) => {
     let kind = SHOT_KINDS.includes(s.kind) ? s.kind : "type";
     const validRefs = (s.refIndexes ?? []).filter((n) => Number.isInteger(n) && refs[n]);
-    if (kind === "gen" && !s.continues && ++gens > genCap) kind = validRefs.length ? "photo" : "type";
-    if ((kind === "photo" || kind === "split") && !validRefs.some((n) => refs[n].onScreen)) {
+    const onScreen = [...new Set(validRefs.filter((n) => refs[n].onScreen))];
+    if ((kind === "photo" || kind === "split") && !onScreen.length) {
       kind = kind === "split" ? "type" : s.imagePrompt ? "gen" : "type";
     }
-    if (kind === "grid" && validRefs.length < 2) kind = "type";
+    if (kind === "gen" && ++gens > genCap) kind = onScreen.length ? "photo" : "type";
+    if (kind === "grid" && onScreen.length < 2) kind = onScreen.length ? "photo" : "type";
     // overlay needs a picture: an on-screen ref or a generated image (counts against the gen cap)
-    if (kind === "overlay" && !validRefs.some((n) => refs[n].onScreen)) {
+    if (kind === "overlay" && !onScreen.length) {
       if (!s.imagePrompt || ++gens > genCap) kind = "type";
     }
     return {
       ...s,
       id: `s${i + 1}`,
       kind,
-      refIndexes: validRefs,
+      refIndexes: ["photo", "split", "grid"].includes(kind) ? onScreen : validRefs,
+      continues: undefined,
       durationSec: Math.min(style.shotSec[1] * 1.4, Math.max(style.shotSec[0], Number(s.durationSec) || meanShot)),
       motion: MOTIONS.includes(s.motion) ? s.motion : "push-in",
       background: BGS.includes(s.background) ? s.background : "brand",
@@ -168,5 +172,18 @@ Return:
   const k = target / sum;
   const cap = style.shotSec[1] * 1.4;
   list.shots.forEach((s) => (s.durationSec = Math.round(Math.min(s.durationSec * k, Math.max(cap, s.durationSec)) * 20) / 20));
+  if (oneTake) markContinuousOpening(list.shots);
   return list;
+}
+
+/** A generated take is capped at 10 seconds. Keep its opening span under 8
+ * seconds so beat snapping and a cutaway can fit without outrunning the clip. */
+export function markContinuousOpening(shots: ShotList["shots"]) {
+  if (shots[0]?.kind !== "gen") return;
+  let duration = shots[0].durationSec;
+  for (const shot of shots.slice(1, -1)) {
+    duration += shot.durationSec;
+    if (duration > 8 || shot.beat === "reveal" || shot.beat === "payoff") break;
+    shot.continues = true;
+  }
 }

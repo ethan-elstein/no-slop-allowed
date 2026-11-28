@@ -168,7 +168,7 @@ export function parsePitch(value: unknown, branch: Branch, facts: string[]) {
 export function fallbackPitch(input: ConceptStageInput, facts: string[]): Concept {
   const product = input.brief.name;
   const factsUsed = facts.slice(0, 2);
-  const firstDetail = factsUsed[0] || input.brief.description.split(/\r?\n/).find((line) => line.trim());
+  const useCase = input.brief.description.trim() || factsUsed[0] || product;
   const referenceIndex = input.research.references?.findIndex(({ onScreen }) => onScreen) ?? -1;
   const reveal = referenceIndex >= 0
     ? `Cut to a split scene with on-screen reference ${referenceIndex} and a short line naming the visible detail.`
@@ -178,13 +178,13 @@ export function fallbackPitch(input: ConceptStageInput, facts: string[]): Concep
     id: "fallback",
     archetype: "kinetic-typography",
     title: `${product} in detail`,
-    logline: firstDetail || `A short graphic introduction to ${product}.`,
-    hook: `0–2s: Animate a short phrase about this detail into view word by word: ${firstDetail || product}.`,
+    logline: `Dramatise the use case or audience goal in the brief: ${useCase}`,
+    hook: `0–2s: Show the immediate situation from the brief with one visible action or up to four kinetic words. Brief: ${useCase}`,
     beats: [
       "Type the first phrase in two beats, with the second beat changing the meaning of the first.",
       reveal,
-      ...factsUsed.map((fact) => `Use the edit to isolate this verified detail: ${fact}`),
-      `Hold the full ${product} name long enough to read.`,
+      ...factsUsed.map((fact) => `Use this verified detail only if it explains the visible action: ${fact}`),
+      `Hold the ${product} name with the brief's requested next action, when specified.`,
       ...(factsUsed.length === 0 ? ["End on one quiet beat."] : []),
     ],
     visualLanguage: "Stagger the type, then hard cut to a different palette role at the reveal. Keep any reference image in a stable split composition.",

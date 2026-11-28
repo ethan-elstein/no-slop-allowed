@@ -134,20 +134,8 @@ async function compareOpening(ctx: Ctx, shot: Shot, refUrls: string[], seed: num
   };
   if (ok.length === 1) return { frame: ok[0].result.value, decision };
 
-  const refNote = refUrls.length
-    ? `The first ${refUrls.length} image${refUrls.length > 1 ? "s are" : " is"} real reference photo${refUrls.length > 1 ? "s" : ""} of the product. The next image is candidate A, the last is candidate B.`
-    : "The first image is candidate A and the second is candidate B. There are no product reference photos.";
-  const prompt = `${refNote}
-Both candidates are the opening frame (first 2 seconds) of a short promotional video for ${ctx.concept.title ? `"${ctx.concept.title}", about ` : ""}${ctx.refs.length ? "the product in the references" : "the product"}.
-Shot intent: ${shot.purpose}
-Hook the video must land: ${ctx.concept.hook}
-
-Score each candidate 1-10 on:
-- fidelity: does the product look exactly like the real one (shape, layout, colours, materials, proportions)? Penalise invented details, garbled text or logos, warped geometry. ${refUrls.length ? "" : "Without references, judge plausibility and absence of artefacts."}
-- opening: would this frame stop a scroll and set up the hook? Composition, clarity, specificity, no generic AI look.
-Fidelity matters most: a beautiful frame of the wrong product loses.
-
-Reply with JSON only: {"A":{"fidelity":n,"opening":n},"B":{"fidelity":n,"opening":n},"winner":"A"|"B","reason":"one sentence"}`;
+  const references = (shot.refIndexes ?? []).flatMap((i) => (ctx.refs[i] ? [ctx.refs[i]] : [])).slice(0, refUrls.length);
+  const prompt = frameJudgePrompt(shot, ctx.concept.hook, ctx.list.shots[0]?.id === shot.id, references);
 
   try {
     const out = await falRun<{ output: string; usage?: { cost?: number } }>(
@@ -215,17 +203,22 @@ export async function makeAssets(
       limit(async (): Promise<RenderedShot> => {
         const base: RenderedShot = { ...shot, imageFile: null, videoFile: null };
         const shown = (shot.refIndexes ?? []).filter((i) => refs[i]);
+        // Only approved references may appear on screen; reference-only images just guide generation.
+        const approved = [...new Set(shown.filter((i) => refs[i].onScreen))];
 
         switch (shot.kind) {
           case "photo":
           case "split":
-            return { ...base, imageFile: shown.length ? await relRef(shown[0]) : null };
+            return { ...base, imageFile: approved.length ? await relRef(approved[0]) : null };
           case "grid":
-            return { ...base, imageFiles: await Promise.all(shown.slice(0, 9).map(relRef)) };
+            // A grid needs two approved pictures; one becomes a photo, none becomes type.
+            if (approved.length > 1) return { ...base, imageFiles: await Promise.all(approved.slice(0, 9).map(relRef)) };
+            return approved.length
+              ? { ...base, kind: "photo", imageFile: await relRef(approved[0]) }
+              : { ...base, kind: "type", lines: base.lines ?? [shot.caption ?? concept.title] };
           case "overlay": {
             // Words over a picture: a real on-screen ref if given, else a generated frame.
-            const onScreen = shown.filter((i) => refs[i].onScreen);
-            if (onScreen.length) return { ...base, imageFile: await relRef(onScreen[0]) };
+            if (approved.length) return { ...base, imageFile: await relRef(approved[0]) };
             break;
           }
           case "gen":
@@ -239,8 +232,8 @@ export async function makeAssets(
 
         if (budget === "draft") {
           // Overlays keep their words in draft (over a greyed ref, or as type); gen shots become animatic cards.
-          if (shot.kind === "overlay") return { ...base, imageFile: shown.length ? await relRef(shown[0]) : null };
-          return { ...base, placeholder: true, imageFile: shown.length ? await relRef(shown[0]) : null };
+          if (shot.kind === "overlay") return { ...base, imageFile: approved.length ? await relRef(approved[0]) : null };
+          return { ...base, placeholder: true, imageFile: approved.length ? await relRef(approved[0]) : null };
         }
         try {
           const refUrls = await Promise.all(shown.slice(0, 4).map((i) => falUpload(refs[i].path)));
@@ -263,9 +256,9 @@ export async function makeAssets(
           frameUrls[shot.id] = frame.url;
           return { ...base, imageFile: frame.file };
         } catch (err) {
-          fallbacks.push(`gen-${shot.id}: ${errMsg(err)}; fell back to ${shown.length ? "reference photo" : "type scene"}`);
-          return shown.length
-            ? { ...base, kind: shot.kind === "overlay" ? "overlay" : "photo", imageFile: await relRef(shown[0]) }
+          fallbacks.push(`gen-${shot.id}: ${errMsg(err)}; fell back to ${approved.length ? "reference photo" : "type scene"}`);
+          return approved.length
+            ? { ...base, kind: shot.kind === "overlay" ? "overlay" : "photo", imageFile: await relRef(approved[0]) }
             : { ...base, kind: "type", lines: base.lines ?? [shot.caption ?? concept.title] };
         }
       }),
@@ -274,7 +267,8 @@ export async function makeAssets(
   // one-take segments fall back to the take's opening frame (camera move) until motion replaces them
   for (let i = 1; i < shots.length; i++) {
     if (shots[i].continues && !shots[i].imageFile) {
-      const moves = ["push-in", "pan-left", "pull-out", "pan-right", "rise"] as const;
+      // Static picture: each segment changes its caption, not the camera, so a fallback never pans over one still.
+      const moves = ["static"] as const;
       shots[i] = { ...shots[i], imageFile: shots[i - 1].imageFile, placeholder: shots[i - 1].placeholder, motion: moves[i % moves.length], kind: "overlay", lines: shots[i].lines?.length ? shots[i].lines : [shots[i].caption ?? shots[i].purpose.split(/[.;]/)[0].split(/\s+/).slice(0, 4).join(" ")] };
     }
   }
@@ -286,4 +280,23 @@ export async function makeAssets(
     }
   }
   return { shots, frameUrls, opening };
+}
+
+export function frameJudgePrompt(
+  shot: Pick<Shot, "purpose" | "imagePrompt">,
+  filmHook: string,
+  firstShot: boolean,
+  references: Pick<NonNullable<Research["references"]>[number], "kind" | "description">[],
+): string {
+  const referenceNote = references.length
+    ? `The first ${references.length} inputs are references: ${references.map((r, i) => `${i + 1}. ${r.kind}: ${r.description}`).join("; ")}. The final two inputs are candidates A and B.`
+    : "The inputs are candidates A and B. Judge visual plausibility without references.";
+  return `${referenceNote}
+These are two options for ${firstShot ? "the opening shot" : "an interior shot"} of a short film.
+Shot intent: ${shot.purpose}
+Frame direction: ${shot.imagePrompt ?? shot.purpose}
+${firstShot ? `Opening hook: ${filmHook}\n` : ""}
+Score each candidate 1–10. Fidelity is accuracy of relevant subjects and products plus absence of artefacts. Use a reference for fidelity only if it depicts a subject required in this shot. A matching incidental shirt, prop or logo does not compensate for a missing intended subject or action. The opening score measures how well the frame serves THIS shot: correct action, framing and clarity${firstShot ? ", and whether it sets up the hook" : ""}.
+Choose the frame that best fulfils the shot's action and framing while remaining faithful to the product where shown. Penalise invented details, garbled lettering and warped geometry.
+Reply with JSON only: {"A":{"fidelity":n,"opening":n},"B":{"fidelity":n,"opening":n},"winner":"A"|"B","reason":"one sentence"}`;
 }
