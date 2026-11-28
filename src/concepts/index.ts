@@ -8,6 +8,7 @@
 import { ANTI_SLOP } from "../antislop.js";
 import type { ArchetypeId, Concept, SelectConcept } from "../contracts.js";
 import { llmJson } from "../llm.js";
+import { researchBrief } from "../stages/research.js";
 import { rng } from "../util.js";
 
 const ARCHETYPES: Record<ArchetypeId, string> = {
@@ -36,15 +37,12 @@ export const selectConcept: SelectConcept = async (input) => {
 Brief: ${brief.description}
 
 Research
-- Facts: ${research.facts.join(" | ")}
-- Visual details: ${research.visualDetails.join(" | ")}
-- Brand voice: ${research.brandVoice.join(" | ")}
-- Audience: ${research.audience}
+${researchBrief(research)}
 
 Format for this run: ${archetype} — ${ARCHETYPES[archetype]}.
 Earlier runs used: ${history.map((h) => `${h.archetype} ("${h.title}")`).join(", ") || "none"}. Do something clearly different.
 
-Pitch one concept for a 15-25 second video. It will be made from AI-generated stills with camera moves plus typography (no dialogue, no lip sync).
+Pitch one concept for a 15-25 second video. It will be built from a mix of real product photos, kinetic typography, code-drawn scenes (stats, mocked app UI, grids) and a few AI-generated stills with camera moves. No dialogue, no lip sync.
 
 Return:
 {

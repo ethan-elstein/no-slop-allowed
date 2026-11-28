@@ -13,6 +13,9 @@ const defaults: CompositionProps = {
   shots: [
     {
       id: "s1",
+      kind: "type",
+      lines: ["type-only", "preview"],
+      background: "brand",
       durationSec: 2,
       purpose: "preview",
       imagePrompt: "",

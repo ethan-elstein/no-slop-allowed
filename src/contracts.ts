@@ -38,6 +38,30 @@ export interface Research {
   referenceImages: string[];
   /** True if the URL could not be fetched and research is brief-only */
   degraded: boolean;
+
+  // ---- Added after the first build (all optional, so older code keeps working) ----
+
+  /** Vetted reference images with what they show and whether they may appear on screen */
+  references?: ReferenceImage[];
+  /** The brand's existing videos/ads found on the web, and what they do */
+  existingVideos?: { title: string; url: string; platform: string; style: string }[];
+  /** How the brand usually looks and sounds: typography, recurring visual codes, tone */
+  brandStyle?: string;
+  /** What this brand's ads always do; repeating it makes us look derivative */
+  overusedTropes?: string[];
+  /** Surprising true angles worth building a concept on (cultural moments, origin story, odd facts) */
+  angles?: string[];
+  /** Source URLs the research drew on */
+  sources?: string[];
+}
+
+export interface ReferenceImage {
+  /** Local path */
+  path: string;
+  kind: "product" | "in-use" | "packaging" | "ui" | "campaign" | "other";
+  description: string;
+  /** True if it's safe and sensible to show this image itself in our video (product shots, UI) */
+  onScreen: boolean;
 }
 
 /** Shared IDs: each one has a Remotion template on the harness side. */
@@ -51,7 +75,13 @@ export type ArchetypeId =
   | "stop-motion-collage"
   | "music-video";
 
-export type Budget = "fast" | "standard";
+/**
+ * draft:    no fal spend at all; generated shots render as placeholders (animatic)
+ * fast:     cheap fal models, no rerolls or critics
+ * standard: cheap fal models + critics
+ * premium:  best fal models
+ */
+export type Budget = "draft" | "fast" | "standard" | "premium";
 
 export interface ConceptStageInput {
   brief: Brief;

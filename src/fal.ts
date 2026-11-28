@@ -1,6 +1,25 @@
 import { fal } from "@fal-ai/client";
 import type { Tracer } from "./contracts.js";
+import { recordFal } from "./cost.js";
 import { withRetry, withTimeout } from "./util.js";
+
+/** Upload a local file to fal storage so models can use it as a reference. Cached per path. */
+const uploaded = new Map<string, Promise<string>>();
+export function falUpload(path: string): Promise<string> {
+  ensureFal();
+  if (!uploaded.has(path)) {
+    uploaded.set(
+      path,
+      (async () => {
+        const { readFile } = await import("node:fs/promises");
+        const buf = await readFile(path);
+        const type = path.endsWith(".png") ? "image/png" : path.endsWith(".webp") ? "image/webp" : "image/jpeg";
+        return fal.storage.upload(new Blob([buf], { type }));
+      })(),
+    );
+  }
+  return uploaded.get(path)!;
+}
 
 let configured = false;
 function ensureFal() {
@@ -27,7 +46,12 @@ export async function falRun<T = any>(
         () => withTimeout(fal.subscribe(endpoint, { input, logs: false }), timeoutMs, `${endpoint}`),
         { tries, label: name },
       );
-      rec.toolCall({ tool: `fal.subscribe:${endpoint}`, arguments: input, result: { requestId: result.requestId } });
+      const usd = recordFal(name, endpoint, input, result.data);
+      rec.toolCall({
+        tool: `fal.subscribe:${endpoint}`,
+        arguments: input,
+        result: { requestId: result.requestId, cost_usd: usd },
+      });
       return result.data as T;
     },
   );

@@ -16,3 +16,7 @@ build/
 # Harness: per-run working files and local run history
 outputs/*/runs/
 outputs/.history.json
+outputs/*/research/
+# test runs; hidden-brief outputs are added explicitly at submission
+outputs/*/final.mp4
+outputs/*/traces.json

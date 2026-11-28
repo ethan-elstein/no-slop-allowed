@@ -8,7 +8,9 @@ import { selectConcept } from "./concepts/index.js";
 import type { ArchetypeId, Budget } from "./contracts.js";
 import { research } from "./stages/research.js";
 import { makeShotList } from "./stages/shotlist.js";
-import { makeKeyframes } from "./stages/keyframes.js";
+import { makeAssets } from "./stages/assets.js";
+import { ledger, loadFalPrices } from "./cost.js";
+import { MODELS } from "./models.js";
 import { renderVideo } from "./stages/render.js";
 import { FileTracer } from "./tracer.js";
 import type { CompositionProps } from "./types.js";
@@ -38,15 +40,16 @@ async function main() {
     options: {
       seed: { type: "string" },
       budget: { type: "string", default: "standard" },
+      "fresh-research": { type: "boolean", default: false },
     },
   });
   const briefPath = positionals[0];
   if (!briefPath || !existsSync(briefPath)) {
-    console.error("usage: npm run run-brief -- <brief.md> [--seed N] [--budget fast|standard]");
+    console.error("usage: npm run run-brief -- <brief.md> [--seed N] [--budget draft|fast|standard|premium] [--fresh-research]");
     process.exit(2);
   }
   const seed = values.seed ? Number(values.seed) : Math.floor(Math.random() * 1e9);
-  const budget = (values.budget === "fast" ? "fast" : "standard") as Budget;
+  const budget: Budget = (["draft", "fast", "standard", "premium"] as const).find((b) => b === values.budget) ?? "standard";
 
   const brief = await parseBrief(briefPath);
   const runId = `${new Date().toISOString().replace(/[-:]/g, "").replace(/\..+/, "").replace("T", "-")}-${seed % 10000}`;
@@ -62,9 +65,12 @@ async function main() {
   try {
     log(`brief: ${brief.name} (seed ${seed}, budget ${budget}) → ${workDir}`);
 
-    const res = await research(brief, workDir, tracer);
+    const pricesLoaded = budget === "draft" ? Promise.resolve() : loadFalPrices(Object.values(MODELS.image));
+    const res = await research(brief, outDir, tracer, { fresh: values["fresh-research"] });
     tracer.note("research", res);
-    log(`research: ${res.facts.length} facts, palette ${res.palette.join(" ")}${res.degraded ? " (degraded: site not fetched)" : ""}`);
+    log(
+      `research: ${res.facts.length} facts, ${res.references?.length ?? 0} reference images, ${res.existingVideos?.length ?? 0} existing videos, palette ${res.palette.join(" ")}`,
+    );
 
     const history = await loadHistory();
     const conceptOut = await selectConcept({
@@ -80,12 +86,14 @@ async function main() {
     tracer.note("concept", conceptOut);
     log(`concept: [${concept.archetype}] "${concept.title}" — ${concept.logline}`);
 
-    const list = await makeShotList(brief, res, concept, tracer);
+    const list = await makeShotList(brief, res, concept, budget, tracer);
     tracer.note("shot_list", list);
-    log(`shot list: ${list.shots.length} shots`);
+    log(`shot list: ${list.shots.map((s) => s.kind).join(" ")}`);
 
-    const shots = await makeKeyframes(list, concept, workDir, tracer, fallbacks);
-    log(`keyframes: ${shots.filter((s) => s.imageFile).length}/${shots.length} generated`);
+    await pricesLoaded;
+    const shots = await makeAssets(list, concept, res, budget, workDir, tracer, fallbacks);
+    const generated = shots.filter((s) => s.kind === "gen" && !s.placeholder && s.imageFile).length;
+    log(`assets: ${generated} generated, ${shots.filter((s) => s.placeholder).length} placeholders`);
 
     const [width, height] = DIMENSIONS[concept.aspectRatio];
     const props: CompositionProps = {
@@ -111,14 +119,19 @@ async function main() {
     await copyFile(runVideo, finalVideo);
     tracer.note("fallbacks_used", fallbacks);
     tracer.note("elapsed_sec", Math.round((Date.now() - t0) / 1000));
+    const cost = ledger();
+    tracer.note("cost", cost);
     tracer.finish("ok", `outputs/${brief.slug}/final.mp4`);
     await copyFile(join(workDir, "traces.json"), join(outDir, "traces.json"));
 
     history[brief.slug] = [{ runId, archetype: concept.archetype, title: concept.title }, ...(history[brief.slug] ?? [])];
     await writeFile(HISTORY_FILE, JSON.stringify(history, null, 2));
-    log(`done → outputs/${brief.slug}/final.mp4`);
+    log(
+      `done → outputs/${brief.slug}/final.mp4 · est. cost $${cost.total_usd.toFixed(3)} (fal $${cost.fal_usd.toFixed(3)}, Claude $${cost.anthropic_usd.toFixed(3)})`,
+    );
   } catch (err) {
     tracer.note("fallbacks_used", fallbacks);
+    tracer.note("cost", ledger());
     tracer.finish("failed", null, errMsg(err));
     console.error(err);
     process.exit(1);

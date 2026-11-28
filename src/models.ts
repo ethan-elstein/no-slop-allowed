@@ -1,17 +1,23 @@
-/** All model IDs in one place so they can be swapped during the day. */
+/** All model IDs in one place so they can be swapped during the day. Prices from fal's pricing API, 2026-11-28. */
 export const MODELS = {
-  /** Reasoning, writing, critique */
+  /** Reasoning, writing, critique, research (effort set per call) */
   llm: "claude-opus-5-5",
-  /** Cheaper extraction work */
-  llmFast: "claude-sonnet-5-5",
 
-  /** Keyframes. Input: prompt, aspect_ratio, resolution. Output: images[].url */
-  image: "blackforestlabs/flux-3/text-to-image",
-  imageFallback: "bytedance/seedream/v5.5/text-to-image",
+  /** Keyframes. draft budget makes none; standard uses klein; premium uses flux-3. */
+  image: {
+    /** $0.009/MP (~$0.02 per 9:16 frame) — text-to-image */
+    cheap: "blackforestlabs/flux-3/klein/text-to-image",
+    /** $0.009/MP — same model, conditioned on up to 10 reference images */
+    cheapRef: "blackforestlabs/flux-3/klein/edit-image",
+    /** $0.048/image */
+    premium: "blackforestlabs/flux-3/text-to-image",
+    /** $0.048/image, with references */
+    premiumRef: "blackforestlabs/flux-3/edit-image",
+  },
 
-  // Used from phase 2 on
-  imageToVideo: "kling/v4/image-to-video",
-  imageToVideoFast: "kling/v4/flash/image-to-video",
-  tts: "fal-ai/elevenlabs/tts/eleven-v3",
-  music: "elevenlabs/music/v2.5",
+  // Phase 2 (not wired yet)
+  imageToVideoCheap: "minimax/h3-max-turbo/image-to-video", // $0.019/s
+  imageToVideo: "kling/v4/flash/image-to-video", // $0.094/s
+  tts: "fal-ai/elevenlabs/tts/eleven-v3", // $0.10 / 1k chars
+  music: "elevenlabs/music/v2.5", // $0.60 / min
 } as const;
