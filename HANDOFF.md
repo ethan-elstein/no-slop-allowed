@@ -21,7 +21,7 @@ Use this to pick up the work from any agent. Repo: `~/code/no-slop-allowed`. Wor
 - fal credits: about $140 left at last check. Plan in `BUDGET.md`.
 
 ## Known open issues
-- fal latency is very variable. Under load, voice calls took about 5 minutes and Kling clips timed out. Hardening is partly in: Kling and minimax race, deadline-aware waits. Still to do: one TTS call per film split by timestamps, and per-call timeouts sized to each model (`src/stages/audio.ts` line ~199 is the per-line TTS block being changed).
+- fal latency was very variable (voice calls ~5 min, Kling timeouts) and is now bounded: voice has a 45s cap and a turbo fallback; Kling and minimax race under the run deadline. Re-check under load before trusting it.
 - The one-take draft still reuses one picture across segments. This is only an animatic. Premium generates a frame per segment.
 - Not yet verified on a paid run: the fixes from the last round (measured text fit, approved-only references, judge prompt, static one-take fallback).
 
@@ -29,7 +29,7 @@ Use this to pick up the work from any agent. Repo: `~/code/no-slop-allowed`. Wor
 - Stable-frame screen UI option, generic fallback pitch rewrite, independent reveal/payoff selection. Each needs a decision before adopting.
 
 ## Next steps (in order)
-1. Finish the TTS hardening in `src/stages/audio.ts`.
+1. (done) TTS hardening: 45s cap, turbo fallback.
 2. Paid premium run of 3 briefs (about $4 fal). Check every contact sheet and at least one full-size frame per film before reporting.
 3. Merge `pace-and-variety` to `main` via PR once the paid run looks right.
 
