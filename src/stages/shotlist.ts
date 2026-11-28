@@ -1,0 +1,99 @@
+import type { Brief, Budget, Concept, Research, Tracer } from "../contracts.js";
+import { ANTI_SLOP } from "../antislop.js";
+import { llmJson } from "../llm.js";
+import { researchBrief } from "./research.js";
+import { SHOT_KINDS, type Bg, type Motion, type ShotList } from "../types.js";
+
+const MOTIONS: Motion[] = ["push-in", "pull-out", "pan-left", "pan-right", "rise", "static"];
+const BGS: Bg[] = ["brand", "accent", "light", "dark"];
+
+/** Max generated (paid) shots per budget. Draft renders them as free placeholders. */
+export const GEN_CAP: Record<Budget, number> = { draft: 4, fast: 3, standard: 4, premium: 6 };
+
+const SCENE_GUIDE = `Scene kinds (only "gen" costs money; the rest are drawn in code and are free):
+- "gen": an AI-generated photographic frame. Set "imagePrompt" (photographic, specific, no text in frame) and optionally "refIndexes" (reference images to keep the product accurate). Use for things no real image can show: the product in a specific setting, a metaphor, a moment.
+- "photo": show a real reference image. Set "refIndexes": [i] (must be usable on screen) and "fit": "cover" (fills frame) or "contain" (product floats on the background colour).
+- "type": full-frame kinetic typography. Set "lines" (1-4 lines, max ~4 words each). Great for hooks, punchlines, rhythm.
+- "stat": a big number that counts up. Set "stat": { "value": "16 mm", "label": "thin" }. Only verified numbers.
+- "ui": a mocked app window that fills in live. Set "ui": { "style": "notes"|"chat"|"transcript"|"window", "title": string, "items": string[] (3-6 short lines) }. Ideal for software; also for receipts, messages, lists.
+- "grid": a grid of real reference images popping in. Set "refIndexes" (2-9).
+- "split": half real image, half typography. Set "refIndexes": [i] and "lines".
+Every scene also has "background": "brand"|"accent"|"light"|"dark" (brand palette roles) and "motion" (camera move for image scenes).`;
+
+export async function makeShotList(
+  brief: Brief,
+  research: Research,
+  concept: Concept,
+  budget: Budget,
+  tracer: Tracer,
+): Promise<ShotList> {
+  const endCardSec = 2;
+  const target = Math.max(8, concept.durationSec - endCardSec);
+  const refs = research.references ?? [];
+  const genCap = GEN_CAP[budget];
+
+  const list = await llmJson<ShotList>(tracer, {
+    name: "shot-list",
+    effort: "medium",
+    inputs: { concept: concept.id, archetype: concept.archetype, durationSec: concept.durationSec, budget, genCap },
+    system: `You are a commercial director turning an approved concept into a precise shot list. You mix real imagery, typography and code-drawn scenes with a few AI-generated frames, and you choose whichever scene kind tells each beat best and most cheaply. ${ANTI_SLOP}`,
+    prompt: `Product: ${brief.name}
+Brief: ${brief.description}
+
+Research
+${researchBrief(research)}
+
+Approved concept (${concept.archetype}): "${concept.title}"
+Logline: ${concept.logline}
+Hook (first 2s): ${concept.hook}
+Beats: ${concept.beats.map((b, i) => `${i + 1}. ${b}`).join(" ")}
+Visual language: ${concept.visualLanguage}
+On-screen copy to use (may tighten): ${concept.onScreenText.join(" / ")}
+Aspect ratio: ${concept.aspectRatio}
+
+${SCENE_GUIDE}
+
+Write 5-9 shots whose durations sum to ${target} seconds (each 1-4s; faster cuts for energy), then a ${endCardSec}s typographic end card.
+- At most ${genCap} "gen" shots. ${refs.some((r) => r.onScreen) ? "Use the real on-screen reference images where they fit." : "There are no on-screen reference images, so lean on type/stat/ui scenes and gen."}
+- Shot 1 delivers the hook. Never open on a logo or a title card.
+- Captions are optional, max 6 words, and never repeat what the image or scene already says.
+- refIndexes must be valid indexes into the reference list above.
+- Vary "background" across shots for rhythm (use at least two different roles), and don't repeat the same scene kind more than twice in a row.
+
+Return:
+{
+  "shots": [{ "id": "s1", "kind": ${SHOT_KINDS.map((k) => `"${k}"`).join("|")}, "durationSec": number, "purpose": string, "motion": ${MOTIONS.map((m) => `"${m}"`).join("|")}, "background": "brand"|"accent"|"light"|"dark", "caption": string|null, "captionPosition": "top"|"center"|"bottom", ...kind-specific fields }],
+  "endCard": { "headline": string, "sub": string|null },
+  "type": { "family": "grotesk"|"serif"|"mono"|"condensed", "case": "upper"|"lower"|"sentence", "weight": 400|600|800 },
+  "styleSuffix": string   // 15-30 words of shared look (lens, light, grade, texture) appended to every gen prompt
+}`,
+  });
+
+  // Normalise so downstream never trips over a slightly-off response.
+  let gens = 0;
+  list.shots = list.shots.slice(0, 10).map((s, i) => {
+    let kind = SHOT_KINDS.includes(s.kind) ? s.kind : "type";
+    const validRefs = (s.refIndexes ?? []).filter((n) => Number.isInteger(n) && refs[n]);
+    if (kind === "gen" && ++gens > genCap) kind = validRefs.length ? "photo" : "type";
+    if ((kind === "photo" || kind === "split") && !validRefs.some((n) => refs[n].onScreen)) {
+      kind = kind === "split" ? "type" : s.imagePrompt ? "gen" : "type";
+    }
+    if (kind === "grid" && validRefs.length < 2) kind = "type";
+    return {
+      ...s,
+      id: `s${i + 1}`,
+      kind,
+      refIndexes: validRefs,
+      durationSec: Math.min(5, Math.max(0.8, Number(s.durationSec) || 2.5)),
+      motion: MOTIONS.includes(s.motion) ? s.motion : "push-in",
+      background: BGS.includes(s.background) ? s.background : "brand",
+      caption: s.caption ? String(s.caption).trim() : null,
+      captionPosition: ["top", "center", "bottom"].includes(s.captionPosition) ? s.captionPosition : "bottom",
+      lines: s.lines ?? (kind === "type" && s.caption ? [s.caption] : undefined),
+    };
+  });
+  const sum = list.shots.reduce((a, s) => a + s.durationSec, 0);
+  const k = target / sum;
+  list.shots.forEach((s) => (s.durationSec = Math.round(s.durationSec * k * 10) / 10));
+  return list;
+}

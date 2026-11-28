@@ -1,0 +1,223 @@
+import assert from "node:assert/strict";
+import { test, type TestContext } from "node:test";
+import type { ConceptStageInput, TraceToolCall } from "../contracts.js";
+import { brandTestPrompt } from "./brand-test.js";
+import { drawBranches, formats, routeFormats, type Branch } from "./directions.js";
+import { selectConcept } from "./index.js";
+import { parsePitch } from "./pitch.js";
+
+function fixture(budget: ConceptStageInput["budget"] = "standard") {
+  const steps: { name: string; calls: TraceToolCall[] }[] = [];
+  const input: ConceptStageInput = {
+    brief: {
+      path: "briefs/04-granola.md",
+      slug: "04-granola",
+      name: "Granola",
+      url: null,
+      description: "An AI notepad that turns meeting notes into structured summaries.",
+      raw: "# Granola\n\nAn AI notepad for back-to-back meetings.",
+    },
+    research: {
+      facts: ["Captures audio from the user's device", "Expands jotted notes into structured summaries"],
+      visualDetails: [],
+      brandVoice: [],
+      palette: [],
+      referenceImages: [],
+      audience: "People in back-to-back meetings",
+      degraded: true,
+    },
+    seed: 42,
+    budget,
+    history: [],
+    workDir: "",
+    tracer: {
+      async step(name, _info, run) {
+        const calls: TraceToolCall[] = [];
+        steps.push({ name, calls });
+        return run({ toolCall: (call) => calls.push(call) });
+      },
+    },
+  };
+  return { input, steps };
+}
+
+function setKey(t: TestContext, value?: string) {
+  const previous = process.env.ANTHROPIC_API_KEY;
+  if (value === undefined) delete process.env.ANTHROPIC_API_KEY;
+  else process.env.ANTHROPIC_API_KEY = value;
+  t.after(() => {
+    if (previous === undefined) delete process.env.ANTHROPIC_API_KEY;
+    else process.env.ANTHROPIC_API_KEY = previous;
+  });
+}
+
+function bodyOf(init: RequestInit | undefined) {
+  const body = JSON.parse(String(init?.body));
+  return JSON.parse(body.messages[0].content);
+}
+
+function modelResponse(value: unknown) {
+  return Response.json({ content: [{ type: "text", text: JSON.stringify(value) }] });
+}
+
+function examplePitch(branch: Branch) {
+  return {
+    sourceBrief: branch.genre ? "Stage the brief as a tiny rehearsal." : "",
+    archetype: branch.archetype ?? "ui-demo",
+    title: branch.id,
+    logline: "A note turns a muddled handover into a clear action.",
+    hook: "0–2s: A single word on an otherwise empty note, with overlapping voices.",
+    beats: ["A meeting trails off.", "A rough note resolves into an action.", "One task sits alone on screen."],
+    visualLanguage: "Locked frame and typeset copy over a flat background.",
+    audio: { voiceover: false, music: "None", sfx: "Dry keyboard tap." },
+    onScreenText: ["Thursday?", "Priya sends the deck on Thursday."],
+    factNumbers: [1, 2],
+    durationSec: 15,
+    aspectRatio: "9:16",
+  };
+}
+
+test("a seed replays distinct genre, format and constraint draws", () => {
+  const { input } = fixture();
+  const first = drawBranches(input);
+  assert.equal(first.length, 4);
+  assert.deepEqual(first[0], { id: "original" });
+  assert.deepEqual(drawBranches(input), first);
+  assert.notDeepEqual(drawBranches({ ...input, seed: 43 }), first);
+  for (const key of ["archetype", "genre", "constraint"] as const) {
+    assert.equal(new Set(first.slice(1).map((branch) => branch[key])).size, 3);
+  }
+});
+
+test("format routing cites brief evidence while preserving format variety", () => {
+  const { input } = fixture();
+  const route = routeFormats(input);
+  assert.deepEqual(route, {
+    id: "software", preferred: ["ui-demo", "kinetic-typography", "micro-story"], cues: ["ai notepad"],
+  });
+  const draws = Array.from({ length: 256 }, (_, seed) => drawBranches({ ...input, seed })[1].archetype);
+  assert.equal(new Set(draws).size, Object.keys(formats).length);
+  const preferredCount = draws.filter((archetype) => archetype && route.preferred.includes(archetype)).length;
+  assert.ok(preferredCount > draws.length / 2);
+});
+
+test("the production contract accepts 12–25 seconds and rejects voiceover reliance", () => {
+  const { input } = fixture();
+  const [branch] = drawBranches(input);
+  const pitch = examplePitch(branch);
+  const facts = input.research.facts;
+  for (const durationSec of [12, 25]) {
+    assert.equal(parsePitch({ ...pitch, durationSec }, branch, facts).durationSec, durationSec);
+  }
+  for (const durationSec of [11, 26]) {
+    assert.throws(() => parsePitch({ ...pitch, durationSec }, branch, facts), /breaks the assigned format/);
+  }
+  assert.throws(() => parsePitch({ ...pitch, audio: { ...pitch.audio, voiceover: true } }, branch, facts),
+    /breaks the assigned format/);
+});
+
+test("pitches overlap and one failed branch does not prevent selection", async (t) => {
+  const { input, steps } = fixture();
+  setKey(t, "mock-key-for-tests");
+  let pending = 0;
+  let peak = 0;
+  t.mock.method(globalThis, "fetch", async (_url: string, init?: RequestInit) => {
+    const prompt = bodyOf(init);
+    if (prompt.branch) {
+      pending += 1;
+      peak = Math.max(peak, pending);
+      await new Promise((resolve) => setImmediate(resolve));
+      pending -= 1;
+      if (prompt.branch.id === "seeded-3") return new Response(null, { status: 429 });
+      const pitch = examplePitch(prompt.branch);
+      if (prompt.branch.id === "original") {
+        pitch.onScreenText.push("Unleash your potential", "Not just a notepad. It’s a movement.");
+      }
+      return modelResponse(pitch);
+    }
+
+    if (prompt.storyboards) {
+      assert.deepEqual(Object.keys(prompt), ["storyboards"]);
+      assert.deepEqual(prompt.storyboards.map(({ id }: { id: string }) => id), ["A", "B", "C"]);
+      return modelResponse({ reviews: ["A", "B", "C"].map((conceptId) => ({
+        conceptId,
+        verdict: conceptId === "A" ? "unclear" : "clear",
+        advertisedThing: "Meeting notepad",
+        evidence: "A rough note becomes an action after the call.",
+      })) });
+    }
+
+    assert.equal(prompt.originalBrief, input.brief.raw);
+    assert.deepEqual(prompt.candidates.map(({ id }: { id: string }) => id), ["A", "B", "C"]);
+    assert.ok(prompt.candidates.every((c: { sourceBrief?: string }) => !c.sourceBrief));
+    assert.match(prompt.candidates[0].formatCheck, /visible action produces a verified result/);
+    const reviews = ["A", "B", "C"].map((conceptId, index) => ({
+      conceptId,
+      hook: [10, 6, 8][index],
+      specificity: [10, 6, 8][index],
+      surprise: [10, 6, 8][index],
+      feasibility: [10, 6, 8][index],
+      briefFit: [10, 6, 2][index],
+      swipeAtSec: conceptId === "A" ? 1.4 : null,
+      swipeReason: conceptId === "A" ? "The opening has no change." : "A specific detail pulls focus.",
+      notes: "The last beat resolves the handover.",
+    }));
+    return modelResponse({ reviews });
+  });
+
+  const result = await selectConcept(input);
+  assert.equal(peak, 4);
+  assert.equal(result.chosen.id, "seeded-1");
+  assert.equal(result.candidates.length, 3);
+  assert.equal(result.scores.find(({ conceptId }) => conceptId === "original")?.total, 34);
+  assert.equal(result.scores.find(({ conceptId }) => conceptId === "seeded-1")?.total, 30);
+  assert.match(result.scores[0].notes, /Swipe estimate: 1\.4s.*Cliché penalty: -4.*not-just construction.*Blind brand test: unclear/);
+  assert.equal(steps.filter(({ name }) => name === "concept-pitch").length, 4);
+  assert.equal(steps.filter(({ name }) => name === "concept-critic").length, 1);
+  assert.equal(steps.filter(({ name }) => name === "concept-redacted-brand-test").length, 1);
+  assert.doesNotMatch(JSON.stringify(steps), /mock-key-for-tests/);
+});
+
+test("the blind brand test redacts model codes and brand variants while keeping product behaviour", async (t) => {
+  const { input } = fixture("fast");
+  setKey(t);
+  const { chosen } = await selectConcept(input);
+  const brief = { ...input.brief, name: "Teenage Engineering EP-133 K.O. II", url: "https://teenage.engineering/products/ep-133" };
+  const prompt = brandTestPrompt(brief, [{ ...chosen,
+    hook: "A sound is recorded on the EP–133 and the KO II repeats it on a pad.",
+    beats: ["The Teenage Engineering sampler is shown.", "The pad triggers a sample."],
+    onScreenText: [brief.name, "teenage.engineering"],
+    sourceBrief: "Do not send the source brief.",
+  }]);
+  assert.doesNotMatch(prompt, /Teenage Engineering|EP[–-]133|KO II|teenage\.engineering|source brief/i);
+  assert.match(prompt, /triggers a sample/);
+  assert.match(prompt, /\[BRAND\]/);
+});
+
+test("fast budget uses two pitches and retains a candidate if the critic fails", async (t) => {
+  const { input, steps } = fixture("fast");
+  setKey(t, "mock-key-for-tests");
+  t.mock.method(globalThis, "fetch", async (_url: string, init?: RequestInit) => {
+    const prompt = bodyOf(init);
+    return prompt.branch
+      ? modelResponse(examplePitch(prompt.branch))
+      : new Response(null, { status: 503 });
+  });
+
+  const result = await selectConcept(input);
+  assert.equal(result.candidates.length, 2);
+  assert.ok(result.candidates.some(({ id }) => id === result.chosen.id));
+  assert.match(result.rationale, /Provisional ranking/);
+  assert.ok(steps.some(({ name }) => name === "concept-critic-fallback"));
+});
+
+test("the offline fallback carries through supplied product facts", async (t) => {
+  const { input } = fixture();
+  setKey(t);
+  const result = await selectConcept(input);
+  assert.equal(result.chosen.id, "fallback");
+  assert.equal(result.chosen.archetype, "kinetic-typography");
+  assert.deepEqual(result.chosen.factsUsed, input.research.facts);
+  assert.deepEqual(result.chosen.onScreenText, ["Granola"]);
+  assert.match(result.rationale, /ANTHROPIC_API_KEY/);
+});
