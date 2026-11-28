@@ -11,3 +11,8 @@ dist/
 build/
 *.log
 *.tmp
+
+
+# Harness: per-run working files and local run history
+outputs/*/runs/
+outputs/.history.json
