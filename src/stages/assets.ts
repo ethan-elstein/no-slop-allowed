@@ -256,5 +256,12 @@ export async function makeAssets(
       }),
     ),
   );
+  // A generated reveal wipes to the real product halfway through, so the payoff is the actual thing.
+  const anchorIdx = refs.findIndex((r) => r.onScreen && (r.kind === "product" || r.kind === "packaging" || r.kind === "ui"));
+  if (anchorIdx >= 0) {
+    for (const s of shots) {
+      if (s.beat === "reveal" && s.kind === "gen" && !s.videoFile) s.anchorFile = await relRef(anchorIdx);
+    }
+  }
   return { shots, frameUrls, opening };
 }

@@ -23,6 +23,8 @@ export const MODELS = {
 
   /** Motion pass on the opening frame: $0.019/s × 5s */
   imageToVideoCheap: "minimax/h3-max-turbo/image-to-video",
+  /** Start/end-frame transition between two approved frames: $0.157/s × 3s (premium or NSA_TRANSITION=1) */
+  transition: "kling/v4/image-to-video",
   /** Voiceover, $0.10 / 1k characters (returns word timestamps) */
   tts: "fal-ai/elevenlabs/tts/eleven-v3",
   /** Music bed on fast/standard, $0.02 per track */

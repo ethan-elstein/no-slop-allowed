@@ -10,15 +10,15 @@ const BGS: Bg[] = ["brand", "accent", "light", "dark"];
 /** Max generated (paid) shots per budget. Draft renders them as free placeholders. */
 export const GEN_CAP: Record<Budget, number> = { draft: 4, fast: 3, standard: 4, premium: 6 };
 
-const SCENE_GUIDE = `Scene kinds (only "gen" costs money; the rest are drawn in code and are free):
-- "gen": an AI-generated photographic frame. Set "imagePrompt" (photographic, specific, no text in frame) and optionally "refIndexes" (reference images to keep the product accurate). Use for things no real image can show: the product in a specific setting, a metaphor, a moment.
-- "photo": show a real reference image. Set "refIndexes": [i] (must be usable on screen) and "fit": "cover" (fills frame) or "contain" (product floats on the background colour).
-- "type": full-frame kinetic typography. Set "lines" (1-4 lines, max ~4 words each). Great for hooks, punchlines, rhythm.
+const SCENE_GUIDE = `Scene kinds (only "gen" costs money; the rest are drawn in code and are free). Each has a built-in visible action:
+- "gen": an AI-generated photographic frame. Set "imagePrompt" (photographic, specific, no text in frame; describe a product action or a state mid-change, not a static beauty shot) and optionally "refIndexes" (references to keep the product accurate). The first gen shot may be animated with subtle image-to-video, so make its first frame readable on its own. On the "reveal" shot, a gen frame wipes to the real product photo halfway through.
+- "photo": a real reference image. Set "refIndexes": [i] (must be usable on screen) and "fit": "contain" (the product drops into frame and lands — a physical action) or "cover" (a brand-colour wipe reveals it).
+- "type": kinetic typography; each line snaps up out of a mask on the beat, the last line hits harder. Set "lines" (1-4 lines, max ~4 words each).
 - "stat": a big number that counts up. Set "stat": { "value": "16 mm", "label": "thin" }. Only verified numbers.
-- "ui": a mocked app window that fills in live. Set "ui": { "style": "notes"|"chat"|"transcript"|"window", "title": string, "items": string[] (3-6 short lines) }. Ideal for software; also for receipts, messages, lists.
-- "grid": a grid of real reference images popping in. Set "refIndexes" (2-9).
-- "split": half real image, half typography. Set "refIndexes": [i] and "lines".
-Every scene also has "background": "brand"|"accent"|"light"|"dark" (brand palette roles) and "motion" (camera move for image scenes).`;
+- "ui": a mocked app window: items type in, then a cursor clicks a button and the result appears. Set "ui": { "style": "notes"|"chat"|"transcript"|"window", "title": string, "items": string[] (2-5 short lines), "action": string (button label, 1-2 words), "result": string (the visible outcome, max 10 words) }. Ideal for software; also receipts, bookings, messages.
+- "grid": a rhythmic collage: paper-edged cutouts of real reference images slam in one per beat, then reshuffle. Set "refIndexes" (2-6).
+- "split": half real image, half kinetic type. Set "refIndexes": [i] and "lines".
+Every scene also has "background": "brand"|"accent"|"light"|"dark" (palette roles) and "motion" (a small supporting camera move; never the point of the shot).`;
 
 export async function makeShotList(
   brief: Brief,
@@ -61,10 +61,12 @@ Write 5-9 shots whose durations sum to ${target} seconds (each 1-4s; faster cuts
 - When a "gen" shot carries a caption, its imagePrompt must leave clean negative space there (e.g. "subject in the lower two-thirds, plain empty upper third" for a top caption).
 - refIndexes must be valid indexes into the reference list above.
 - Vary "background" across shots for rhythm (use at least two different roles), and don't repeat the same scene kind more than twice in a row.
+- Something must visibly change on screen in the first 2 seconds and at the payoff. A still with only a camera zoom or pan doesn't count as an action.
+- Give each shot a "beat": "hook" on shot 1, "reveal" on exactly one shot (the turn the film builds to; the music dips just before it), "payoff" optionally on the last shot. Leave other shots without a beat.
 
 Return:
 {
-  "shots": [{ "id": "s1", "kind": ${SHOT_KINDS.map((k) => `"${k}"`).join("|")}, "durationSec": number, "purpose": string, "motion": ${MOTIONS.map((m) => `"${m}"`).join("|")}, "background": "brand"|"accent"|"light"|"dark", "caption": string|null, "captionPosition": "top"|"center"|"bottom", ...kind-specific fields }],
+  "shots": [{ "id": "s1", "kind": ${SHOT_KINDS.map((k) => `"${k}"`).join("|")}, "durationSec": number, "purpose": string, "beat": "hook"|"reveal"|"payoff"|null, "motion": ${MOTIONS.map((m) => `"${m}"`).join("|")}, "background": "brand"|"accent"|"light"|"dark", "caption": string|null, "captionPosition": "top"|"center"|"bottom", ...kind-specific fields }],
   "endCard": { "headline": string, "sub": string|null },
   "type": { "family": "grotesk"|"serif"|"mono"|"condensed", "case": "upper"|"lower"|"sentence", "weight": 400|600|800 },
   "styleSuffix": string   // 15-30 words of shared look (lens, light, grade, texture) appended to every gen prompt
@@ -100,6 +102,27 @@ Return:
       lines: s.lines ?? (kind === "type" && s.caption ? [s.caption] : undefined),
     };
   });
+  // Beats: hook on shot 1, exactly one reveal (default: the last picture-led shot in the back half).
+  list.shots.forEach((s, i) => {
+    if (s.beat !== "hook" && s.beat !== "reveal" && s.beat !== "payoff") delete s.beat;
+    if (i === 0 && !s.beat) s.beat = "hook";
+  });
+  const reveals = list.shots.filter((s) => s.beat === "reveal");
+  reveals.slice(1).forEach((s) => delete s.beat);
+  if (!reveals.length && list.shots.length > 2) {
+    const half = Math.floor(list.shots.length / 2);
+    const pick =
+      [...list.shots.slice(half)].reverse().find((s) => ["gen", "photo", "ui", "grid"].includes(s.kind)) ?? list.shots[list.shots.length - 1];
+    if (pick.beat !== "hook") pick.beat = "reveal";
+  }
+  // UI action/result: keep them short enough to fit the button and the result card.
+  for (const s of list.shots) {
+    if (!s.ui) continue;
+    if (s.ui.action) s.ui.action = s.ui.action.split(/\s+/).slice(0, 2).join(" ");
+    if (s.ui.result) s.ui.result = s.ui.result.split(/\s+/).slice(0, 12).join(" ");
+    s.ui.items = (s.ui.items ?? []).slice(0, 5);
+  }
+
   const sum = list.shots.reduce((a, s) => a + s.durationSec, 0);
   const k = target / sum;
   list.shots.forEach((s) => (s.durationSec = Math.round(s.durationSec * k * 10) / 10));
