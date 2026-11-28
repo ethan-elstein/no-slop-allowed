@@ -4,7 +4,7 @@ import { join } from "node:path";
 import pLimit from "p-limit";
 import type { Brief, ReferenceImage, Research, Tracer } from "../contracts.js";
 import { llmJson, llmWebJson } from "../llm.js";
-import { download, errMsg, sniffImage, withTimeout } from "../util.js";
+import { download, errMsg, imageSize, REF_MIN_ONSCREEN_LONG_SIDE, REF_MIN_SIDE, sniffImage, withTimeout } from "../util.js";
 
 /**
  * Research is per brand, not per run: it's cached in outputs/<slug>/research/
@@ -125,7 +125,9 @@ export async function research(
   const dir = join(outDir, "research");
   const cacheFile = join(dir, "research.json");
   if (!fresh && existsSync(cacheFile)) {
-    return tracer.step("research-cached", { inputs: { cacheFile } }, async () => JSON.parse(await readFile(cacheFile, "utf8")) as Research);
+    return tracer.step("research-cached", { inputs: { cacheFile } }, async () =>
+      sanitizeRefs(JSON.parse(await readFile(cacheFile, "utf8")) as Research),
+    );
   }
   await mkdir(dir, { recursive: true });
 
@@ -224,9 +226,12 @@ Research this brand and product, then return:
             await download(c.url, tmp, 20_000);
             const { size } = await stat(tmp);
             if (size < 12_000 || size > 4_500_000) return null; // icons/tracking pixels, or too big for vision
-            // Name by real content type; drop svg/avif/html error pages.
-            const type = sniffImage(await readFile(tmp));
+            // Name by real content type; drop svg/avif/html error pages and images too small to use.
+            const bytes = await readFile(tmp);
+            const type = sniffImage(bytes);
             if (!type) return null;
+            const dims = imageSize(bytes);
+            if (!dims || Math.min(dims.width, dims.height) < REF_MIN_SIDE) return null;
             const dest = join(dir, "candidates", `c${i}.${type === "image/jpeg" ? "jpg" : type.slice(6)}`);
             await rename(tmp, dest);
             return { ...c, path: dest };
@@ -292,8 +297,28 @@ Return { "images": [{ "index": number, "keep": boolean, "kind": string, "descrip
     angles: web.angles ?? [],
     sources: web.sources ?? [],
   };
-  await writeFile(cacheFile, JSON.stringify(result, null, 2));
-  return result;
+  const clean = await sanitizeRefs(result);
+  await writeFile(cacheFile, JSON.stringify(clean, null, 2));
+  return clean;
+}
+
+/**
+ * Drop reference images too small for fal (a side under REF_MIN_SIDE, or unreadable/missing),
+ * and stop showing small ones full-screen (long side under REF_MIN_ONSCREEN_LONG_SIDE).
+ * Also applied to cached research, so briefs researched before this check are covered.
+ */
+export async function sanitizeRefs(r: Research): Promise<Research> {
+  const refs: ReferenceImage[] = [];
+  for (const ref of r.references ?? []) {
+    try {
+      const dims = imageSize(await readFile(ref.path));
+      if (!dims || Math.min(dims.width, dims.height) < REF_MIN_SIDE) continue;
+      refs.push(Math.max(dims.width, dims.height) < REF_MIN_ONSCREEN_LONG_SIDE ? { ...ref, onScreen: false } : ref);
+    } catch {
+      // Missing file: skip it
+    }
+  }
+  return { ...r, references: refs, referenceImages: refs.map((x) => x.path) };
 }
 
 /** Research rendered as prompt text, shared by every creative stage. */
