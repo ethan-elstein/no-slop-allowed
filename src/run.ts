@@ -10,10 +10,13 @@ import { research } from "./stages/research.js";
 import { makeShotList } from "./stages/shotlist.js";
 import { makeAssets } from "./stages/assets.js";
 import { makeMotion } from "./stages/motion.js";
-import { makeAudio } from "./stages/audio.js";
+import { makeAudio, placeVoice } from "./stages/audio.js";
+import { detectBeatGrid, snapToGrid, type BeatGrid } from "./stages/beat.js";
+import { makeTransition } from "./stages/transition.js";
+import { contactSheetReview } from "./stages/review.js";
 import { ledger, loadFalPrices } from "./cost.js";
 import { MODELS } from "./models.js";
-import { renderVideo } from "./stages/render.js";
+import { bundleProject, renderVideo } from "./stages/render.js";
 import { FileTracer } from "./tracer.js";
 import type { CompositionProps } from "./types.js";
 import { errMsg } from "./util.js";
@@ -108,25 +111,69 @@ async function main() {
     }
 
     const endCardSec = 2;
-    // Motion and audio are independent; audio may lengthen shots to fit their voice lines.
-    const [moved, audio] = await Promise.all([
+    // Motion, the optional transition and audio are independent; run them together.
+    const [moved, bridged, audio] = await Promise.all([
       makeMotion(assets.shots, assets.frameUrls, budget, workDir, tracer, fallbacks),
+      makeTransition(assets.shots, assets.frameUrls, budget, workDir, tracer, fallbacks),
       makeAudio(brief, res, concept, assets.shots, endCardSec, budget, workDir, tracer, fallbacks),
     ]);
+    // Merge: the transition clip wins over the single-shot motion clip for its shot; audio sets minimum lengths.
     const fittedDur = new Map((audio?.shots ?? []).map((s) => [s.id, s.durationSec]));
-    const shots = moved.map((s) => ({ ...s, durationSec: fittedDur.get(s.id) ?? s.durationSec }));
+    const bridgedById = new Map(bridged.shots.map((s) => [s.id, s]));
+    let shots = moved.map((s) => {
+      const b = bridgedById.get(s.id);
+      const viaTransition = bridged.log.from === s.id && !bridged.log.error ? b : undefined;
+      const base = viaTransition ? { ...s, videoFile: viaTransition.videoFile } : s;
+      return { ...base, durationSec: Math.max(fittedDur.get(s.id) ?? s.durationSec, viaTransition ? 3 : 0) };
+    });
+    tracer.note("transition", bridged.log);
+    if (bridged.log.clip) log(`transition: ${bridged.log.reason} in ${((bridged.log.latencyMs ?? 0) / 1000).toFixed(0)}s`);
     const clips = shots.filter((s) => s.videoFile).map((s) => s.id);
     tracer.note("motion", { animated: clips, from_opening_winner: assets.opening?.winner ?? null });
     if (clips.length) log(`motion: animated ${clips.join(", ")}`);
+
+    // Beat grid: snap cuts to the music only when the grid is verified on the track itself.
+    let grid: BeatGrid | null = null;
+    if (audio?.music) {
+      const musicPath = join(workDir, audio.music.file);
+      grid = await tracer.step("beat-grid", { inputs: { music: audio.music.file, requestedBpm: audio.plan.music.bpm } }, async () =>
+        detectBeatGrid(musicPath, Number(audio.plan.music.bpm) || 0),
+      );
+      if (grid.verified) {
+        const minById = new Map(audio.shots.map((s, i) => [s.id, audio.minDurations[i]]));
+        const snapped = snapToGrid(
+          shots.map((s) => s.durationSec),
+          shots.map((s) => Math.max(minById.get(s.id) ?? 0.8, s.videoFile && bridged.log.from === s.id ? 3 : 0)),
+          grid,
+        );
+        shots = shots.map((s, i) => ({ ...s, durationSec: snapped.durations[i] }));
+        tracer.note("beat_snap", { grid, moves: snapped.moves });
+      } else {
+        tracer.note("beat_snap", { grid, moves: [], skipped: grid.reason });
+      }
+      log(`beat: ${grid.reason}`);
+    }
+
+    // Voice goes on the final timeline (with one J-cut onto the reveal); music dips before the reveal.
+    const voice = audio ? placeVoice(shots, audio.clips) : [];
+    let revealSec: number | null = null;
+    {
+      let t = 0;
+      for (const s of shots) {
+        if (s.beat === "reveal") revealSec = audio?.music ? Math.round(t * 100) / 100 : null;
+        t += s.durationSec;
+      }
+    }
     if (audio) {
-      tracer.note("audio", { plan: audio.plan, voice: audio.voice, music: audio.music });
+      tracer.note("audio", { plan: audio.plan, voice, music: audio.music, revealDipSec: revealSec });
+      const jc = voice.find((v) => v.jcut);
       log(
-        `audio: ${audio.voice.length} VO lines (${audio.plan.voice}), music ${audio.music ? "yes" : "none"}${audio.plan.voiceover ? "" : " — music-led, no voiceover"}`,
+        `audio: ${voice.length} VO lines (${audio.plan.voice})${jc ? `, J-cut "${jc.label}"` : ""}, music ${audio.music ? "yes" : "none"}${audio.plan.voiceover ? "" : " — music-led, no voiceover"}${revealSec != null ? `, dip before reveal at ${revealSec}s` : ""}`,
       );
     }
 
     const [width, height] = DIMENSIONS[concept.aspectRatio];
-    const props: CompositionProps = {
+    let props: CompositionProps = {
       width,
       height,
       fps: 30,
@@ -137,11 +184,24 @@ async function main() {
       endCard: list.endCard,
       endCardSec,
       music: audio?.music ?? null,
-      voice: audio?.voice ?? [],
+      voice,
+      beat: grid ? { periodSec: grid.periodSec, firstBeatSec: grid.firstBeatSec, verified: grid.verified } : null,
+      revealSec,
     };
+
+    // Remotion copies the run dir into the bundle at bundle time, so bundle only once every asset exists.
+    let serveUrl = await bundleProject(workDir);
+    // Contact-sheet review before the one final render.
+    const reviewed = await contactSheetReview(props, serveUrl, workDir, tracer);
+    if (reviewed.props.shots.some((s) => s.holdFile)) serveUrl = await bundleProject(workDir); // new hold frames
+    props = reviewed.props;
+    tracer.note("contact_sheet", reviewed.log);
+    log(
+      `review: ${reviewed.log.error ? `skipped (${reviewed.log.error})` : `${reviewed.log.applied.length} fixes${reviewed.log.applied.length ? ` — ${reviewed.log.applied.join("; ")}` : ""}`}`,
+    );
     await writeFile(join(workDir, "props.json"), JSON.stringify(props, null, 2));
 
-    const runVideo = await renderVideo(props, workDir, join(workDir, "final.mp4"), tracer);
+    const runVideo = await renderVideo(props, workDir, join(workDir, "final.mp4"), tracer, serveUrl);
     log(`rendered ${runVideo}`);
 
     // Latest run is promoted to outputs/<slug>/final.mp4 + traces.json

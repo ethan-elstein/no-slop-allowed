@@ -23,6 +23,11 @@ function normalise(text: string): string {
 
 const stockCopy = /\b(?:say (?:hello|goodbye) to|unlock your|elevate your|redefine what|seamless(?:ly)?|game[- ]chang(?:er|ing)|meet the future|the future of|like never before|in a world|not (?:just|only)\b[^!?]{0,90}(?:it['’]s|it is|but also))\b/i;
 
+/** Same stock-phrasing check, exposed for on-screen copy (contact-sheet review). */
+export function isStockCopy(text: string): boolean {
+  return stockCopy.test(text);
+}
+
 function lineIssue(text: string, shot: RenderedShot): string | undefined {
   if (stockCopy.test(text)) return "stock ad phrasing";
   if (/\[[^\]]*\]/.test(text)) return "performance tag in the spoken copy";

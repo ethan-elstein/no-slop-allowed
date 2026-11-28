@@ -20,3 +20,4 @@ outputs/*/research/
 # test runs; hidden-brief outputs are added explicitly at submission
 outputs/*/final.mp4
 outputs/*/traces.json
+outputs/.tempo-test/

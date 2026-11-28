@@ -40,10 +40,21 @@ type AudioDraft = Omit<AudioPlan, "lines" | "voiceDirection"> & {
   preferredTake: number;
 };
 
+export interface VoiceClip {
+  shotId: string;
+  file: string;
+  seconds: number;
+  text: string;
+}
+
 export interface AudioResult {
   plan: AudioPlan;
+  /** Shots lengthened to fit their voice lines */
   shots: RenderedShot[];
-  voice: AudioTrack[];
+  /** Minimum length per shot (its voice line + breath), in shot order */
+  minDurations: number[];
+  /** Generated voice clips; place them with placeVoice() once cuts are final */
+  clips: VoiceClip[];
   music: AudioTrack | null;
 }
 
@@ -163,25 +174,14 @@ Return { "voiceover": boolean, "voice": string, "takes": [{ "pointOfView": strin
     ),
   );
 
-  // 3. Fit picture to voice: a shot is at least as long as its line (+ breath). Lines never overlap.
-  const fitted = shots.map((s) => {
+  // 3. Fit picture to voice: a shot is at least as long as its line (+ breath).
+  const minDurations = shots.map((s) => {
     const c = clips.get(s.id);
-    const need = c ? Math.round((c.seconds + 0.45) * 10) / 10 : 0;
-    return need > s.durationSec ? { ...s, durationSec: need } : s;
+    return c ? Math.round((c.seconds + 0.45) * 10) / 10 : 0.8;
   });
-  const voice: AudioTrack[] = [];
-  let t = 0;
-  let prevEnd = 0;
-  for (const s of fitted) {
-    const c = clips.get(s.id);
-    if (c) {
-      const start = Math.max(t + 0.15, prevEnd + 0.15);
-      voice.push({ file: c.file, startSec: Math.round(start * 100) / 100, durationSec: c.seconds, label: c.text });
-      prevEnd = start + c.seconds;
-    }
-    t += s.durationSec;
-  }
-  const total = t + endCardSec;
+  const fitted = shots.map((s, i) => (minDurations[i] > s.durationSec ? { ...s, durationSec: minDurations[i] } : s));
+  // Margin so later beat-snapping (which can push cuts later by up to a beat) never runs past the music.
+  const total = fitted.reduce((a, s) => a + s.durationSec, 0) + endCardSec + 2.5;
 
   // 4. Music bed for the whole film
   let music: AudioTrack | null = null;
@@ -191,14 +191,14 @@ Return { "voiceover": boolean, "voice": string, "takes": [{ "pointOfView": strin
     const out = premium
       ? await falRun<{ audio?: { url: string } }>(tracer, "music", MODELS.musicPremium, {
           prompt,
-          music_length_ms: Math.ceil(total + 1) * 1000,
+          music_length_ms: Math.ceil(total) * 1000,
           force_instrumental: true,
           output_format: "mp3_44100_128",
         })
       : await falRun<{ audio?: { url: string } }>(tracer, "music", MODELS.music, {
           prompt,
           negative_prompt: `${plan.music.negative}, vocals, singing, speech`,
-          duration: Math.ceil(total + 1),
+          duration: Math.ceil(total),
           output_format: "mp3",
         });
     if (!out.audio?.url) throw new Error("no audio returned");
@@ -209,5 +209,35 @@ Return { "voiceover": boolean, "voice": string, "takes": [{ "pointOfView": strin
     fallbacks.push(`music: ${errMsg(err)}; rendered without music`);
   }
 
-  return { plan, shots: fitted, voice, music };
+  return { plan, shots: fitted, minDurations, clips: [...clips.entries()].map(([shotId, c]) => ({ shotId, ...c })), music };
+}
+
+/**
+ * Place voice lines on the final timeline (after any beat snapping). Each line
+ * starts 0.15s into its shot and never overlaps the previous one. One deliberate
+ * J-cut: the line on the reveal shot (else the last line) starts 0.35s before
+ * its cut, so the voice pulls the viewer across it — only if that doesn't collide.
+ */
+export function placeVoice(shots: RenderedShot[], clips: VoiceClip[]): AudioTrack[] {
+  const byShot = new Map(clips.map((c) => [c.shotId, c]));
+  const order = shots.filter((s) => byShot.has(s.id)).map((s) => s.id);
+  const jcutId = shots.find((s) => s.beat === "reveal" && byShot.has(s.id))?.id ?? order[order.length - 1];
+  const voice: AudioTrack[] = [];
+  let t = 0;
+  let prevEnd = 0;
+  for (const s of shots) {
+    const c = byShot.get(s.id);
+    if (c) {
+      let start = Math.max(t + 0.15, prevEnd + 0.15);
+      let jcut = false;
+      if (s.id === jcutId && order.length > 0 && t - 0.35 >= prevEnd + 0.15 && t > 0.5) {
+        start = t - 0.35;
+        jcut = true;
+      }
+      voice.push({ file: c.file, startSec: Math.round(start * 100) / 100, durationSec: c.seconds, label: c.text, ...(jcut ? { jcut } : {}) });
+      prevEnd = start + c.seconds;
+    }
+    t += s.durationSec;
+  }
+  return voice;
 }

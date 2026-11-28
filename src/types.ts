@@ -33,8 +33,14 @@ export interface Shot {
   lines?: string[];
   /** stat: e.g. { value: "16 mm", label: "thin" } — leading number counts up */
   stat?: { value: string; label: string };
-  /** ui: a mocked interface that fills in over the shot */
-  ui?: { style: "notes" | "chat" | "transcript" | "window"; title: string; items: string[] };
+  /**
+   * ui: a mocked interface that fills in over the shot. If `action` is set, a cursor
+   * moves to a button with that label and clicks it, and `result` appears as the
+   * visible outcome (the state change).
+   */
+  ui?: { style: "notes" | "chat" | "transcript" | "window"; title: string; items: string[]; action?: string; result?: string };
+  /** Story role: "hook" opens, "reveal" is the turn (music dips before it, J-cut lands on it), "payoff" closes */
+  beat?: "hook" | "reveal" | "payoff";
 }
 
 export interface ShotList {
@@ -53,6 +59,20 @@ export interface RenderedShot extends Shot {
   videoFile: string | null;
   /** draft mode: a "gen" shot that wasn't generated, drawn as an animatic card */
   placeholder?: boolean;
+  /** Real product photo wiped in over the second half of a generated reveal (anchors it in the real thing) */
+  anchorFile?: string;
+  /** Motion clip goes bad after this many seconds: hold `holdFile` (its last good frame) from here */
+  clipHoldSec?: number;
+  holdFile?: string;
+  /** Contact-sheet review: put a soft scrim behind the caption on a busy frame */
+  scrim?: boolean;
+}
+
+export interface BeatInfo {
+  periodSec: number;
+  firstBeatSec: number;
+  /** Only a verified grid drives cuts and accents; otherwise accents use a nominal tempo */
+  verified: boolean;
 }
 
 export interface CompositionProps {
@@ -70,6 +90,10 @@ export interface CompositionProps {
   music: AudioTrack | null;
   /** Voiceover lines placed on the timeline */
   voice: AudioTrack[];
+  /** Beat grid for snapping animation accents (null in draft/silent films) */
+  beat: BeatInfo | null;
+  /** Start of the reveal shot: the music dips just before it */
+  revealSec: number | null;
 }
 
 export interface AudioTrack {
@@ -78,4 +102,6 @@ export interface AudioTrack {
   startSec: number;
   durationSec: number;
   label: string;
+  /** True when this line starts before its shot's cut (a J-cut) */
+  jcut?: boolean;
 }

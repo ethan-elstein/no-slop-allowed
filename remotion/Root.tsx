@@ -30,6 +30,8 @@ const defaults: CompositionProps = {
   endCardSec: 2,
   music: null,
   voice: [],
+  beat: null,
+  revealSec: null,
 };
 
 export const Root: React.FC = () => (
