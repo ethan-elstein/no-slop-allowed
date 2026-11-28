@@ -98,6 +98,13 @@ Return:
     return true;
   });
   if (dropped.length) list.dropped = dropped;
+  // On-screen copy is plain text: stylised asterisks ("M*LK") read as glyph errors on screen.
+  const plain = (t: string | null | undefined) => (t ? t.replace(/\*/g, "") : t);
+  list.endCard = { headline: plain(list.endCard?.headline) ?? "", sub: plain(list.endCard?.sub) ?? null };
+  for (const s of list.shots) {
+    s.caption = plain(s.caption) ?? null;
+    if (s.lines) s.lines = s.lines.map((l) => plain(l) ?? "");
+  }
   // Typography comes from the style pack, not the model.
   list.type = { family: "grotesk", case: style.case, weight: 800 };
 
