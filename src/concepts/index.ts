@@ -1,73 +1,138 @@
-/**
- * Concept stage — owned by Codex.
- *
- * PLACEHOLDER so the harness can run end to end before the real implementation
- * lands: one seeded archetype, one Claude call, no comparison or scoring.
- * Replace freely; keep the export name and the signature from src/contracts.ts.
- */
-import { ANTI_SLOP } from "../antislop.js";
-import type { ArchetypeId, Concept, SelectConcept } from "../contracts.js";
-import { llmJson } from "../llm.js";
-import { researchBrief } from "../stages/research.js";
-import { rng } from "../util.js";
+import type { Concept, ConceptScore, ConceptStageInput, SelectConcept } from "../contracts.js";
+import { applyBrandReviews, brandTestPrompt, brandTestSchema, brandTestSystem, parseBrandReviews } from "./brand-test.js";
+import { criticPrompt, criticSchema, criticSystem, parseReviews, provisionalScore } from "./critic.js";
+import { drawBranches, formatChecks, routeFormats } from "./directions.js";
+import { ask } from "./model.js";
+import { fallbackPitch, parsePitch, pitchPrompt, pitchSchema, pitchSystem, sourceFacts } from "./pitch.js";
 
-const ARCHETYPES: Record<ArchetypeId, string> = {
-  "macro-product-cinema": "extreme close-ups of real product details, tactile surfaces, slow deliberate camera, shallow depth of field",
-  "kinetic-typography": "copy-led piece where bold typography carries the story over a few strong supporting images, rhythmic cuts",
-  "micro-story": "a three-beat moment with one person in a specific situation; the product resolves a small, real tension",
-  "ui-demo": "the product's actual interface or output shown in a real context of use, clear cause and effect",
-  "surreal-metaphor": "one striking, impossible-to-film visual idea that makes the product's core benefit literal",
-  "lofi-ugc": "phone-native, handheld, first-person, candid and imperfect on purpose, direct and funny",
-  "stop-motion-collage": "paper cut-outs, tabletop stop-motion, stepped frames, handmade textures",
-  "music-video": "images cut to a beat; the product's own sounds or rhythm drive the edit",
-};
+function describeError(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function selectFallback(input: ConceptStageInput, facts: string[], reason: string) {
+  return input.tracer.step("concept-fallback", { inputs: { reason } }, async () => ({
+    concept: fallbackPitch(input, facts),
+    reason,
+  }));
+}
+
+function rank(left: ConceptScore, right: ConceptScore): number {
+  return right.total - left.total
+    || right.briefFit - left.briefFit
+    || right.hook - left.hook
+    || right.surprise - left.surprise;
+}
 
 export const selectConcept: SelectConcept = async (input) => {
-  const { brief, research, seed, history, tracer } = input;
-  const used = new Set(history.slice(0, 3).map((h) => h.archetype));
-  const pool = (Object.keys(ARCHETYPES) as ArchetypeId[]).filter((a) => !used.has(a));
-  const archetype = pool[Math.floor(rng(seed)() * pool.length)];
+  const { brief, budget, seed, history, tracer } = input;
+  const fast = budget === "fast";
+  const model = fast
+    ? process.env.CONCEPT_FAST_MODEL || "claude-haiku-4-5-20251001"
+    : process.env.CONCEPT_MODEL || "claude-sonnet-4-6";
+  const criticModel = process.env.CONCEPT_CRITIC_MODEL || model;
+  const facts = sourceFacts(input);
+  const route = routeFormats(input);
+  const branches = await tracer.step(
+    "concept-branch-draw",
+    { inputs: { brief: brief.slug, seed, budget, history, route } },
+    async () => drawBranches(input, route),
+  );
 
-  const concept = await llmJson<Concept>(tracer, {
-    name: "concept-placeholder",
-    inputs: { archetype, seed, avoided: [...used] },
-    meta: { placeholder: true },
-    system: `You are a creative director known for short brand films people actually watch to the end. ${ANTI_SLOP}`,
-    prompt: `Promote: ${brief.name}
-Brief: ${brief.description}
+  const candidates: Concept[] = [];
+  let scores: ConceptScore[] = [];
+  let reason = "No valid model pitch was returned.";
+  let criticAvailable = false;
+  let unclearBrandIds = new Set<string>();
 
-Research
-${researchBrief(research)}
+  if (process.env.ANTHROPIC_API_KEY?.trim()) {
+    const attempts = await Promise.allSettled(branches.map((branch) => ask({
+      tracer,
+      name: "concept-pitch",
+      model,
+      system: pitchSystem,
+      prompt: pitchPrompt(input, branch, facts),
+      schema: pitchSchema,
+      timeoutMs: fast ? 17_000 : 53_000,
+      meta: { seed, ...branch },
+    }, (value) => parsePitch(value, branch, facts))));
 
-Format for this run: ${archetype} — ${ARCHETYPES[archetype]}.
-Earlier runs used: ${history.map((h) => `${h.archetype} ("${h.title}")`).join(", ") || "none"}. Do something clearly different.
+    const failures = attempts.flatMap((result, index) => {
+      if (result.status === "rejected") {
+        return [{ branch: branches[index].id, reason: describeError(result.reason) }];
+      }
+      candidates.push(result.value);
+      return [];
+    });
+    await tracer.step("concept-pitch-results", { inputs: { seed } }, async () => ({
+      candidates: candidates.map(({ id }) => id),
+      failures,
+    }));
 
-Pitch one concept for a 15-25 second video. It will be built from a mix of real product photos, kinetic typography, code-drawn scenes (stats, mocked app UI, grids) and a few AI-generated stills with camera moves. No dialogue, no lip sync.
+    if (candidates.length) {
+      const candidateOrder = candidates.map(({ id }) => id);
+      const timeoutMs = fast ? 10_000 : 30_000;
+      const [editor, brand] = await Promise.allSettled([
+        ask({
+          tracer, name: "concept-critic", model: criticModel, timeoutMs,
+          system: criticSystem, prompt: criticPrompt(input, candidates, facts), schema: criticSchema,
+          meta: { candidateOrder, formatChecks: candidates.map(({ archetype }) => formatChecks[archetype]) },
+        }, (value) => parseReviews(value, candidates)),
+        ask({
+          tracer, name: "concept-redacted-brand-test", model: criticModel, timeoutMs,
+          system: brandTestSystem, prompt: brandTestPrompt(brief, candidates), schema: brandTestSchema,
+          meta: { candidateOrder },
+        }, (value) => parseBrandReviews(value, candidates)),
+      ]);
 
-Return:
-{
-  "id": "c1",
-  "archetype": "${archetype}",
-  "title": string,
-  "logline": string,
-  "hook": string,
-  "beats": string[],
-  "visualLanguage": string,
-  "audio": { "voiceover": boolean, "voiceDirection": string, "music": string, "sfx": string },
-  "onScreenText": string[],
-  "factsUsed": string[],
-  "durationSec": number,
-  "aspectRatio": "9:16"|"16:9"|"1:1"|"4:5"
-}`,
-  });
-  concept.archetype = archetype;
-  concept.durationSec = Math.min(25, Math.max(12, Number(concept.durationSec) || 18));
-  if (!["9:16", "16:9", "1:1", "4:5"].includes(concept.aspectRatio)) concept.aspectRatio = "9:16";
+      if (editor.status === "fulfilled") {
+        scores = editor.value.map(({ score }) => score);
+        criticAvailable = true;
+        reason = "The critic flagged factual or brief-fit issues with every pitch.";
+      } else {
+        const message = describeError(editor.reason);
+        scores = await tracer.step(
+          "concept-critic-fallback",
+          { inputs: { reason: message } },
+          async () => candidates.map((concept) => provisionalScore(
+            concept,
+            `Critic unavailable (${message}). Provisional ranking uses cited facts and cliché penalties.`,
+          )),
+        );
+      }
+      if (brand.status === "fulfilled") {
+        scores = applyBrandReviews(scores, brand.value);
+        unclearBrandIds = new Set(brand.value.filter(({ verdict }) => verdict === "unclear").map(({ conceptId }) => conceptId));
+      }
+    }
+  } else {
+    reason = "ANTHROPIC_API_KEY was unavailable, so model pitches were skipped.";
+  }
 
-  return {
-    chosen: concept,
-    candidates: [concept],
-    scores: [],
-    rationale: `Placeholder stage: single concept in seeded archetype "${archetype}".`,
-  };
+  let eligible = scores.filter((score) => !criticAvailable || score.briefFit > 2).sort(rank);
+  const identifiable = eligible.filter(({ conceptId }) => !unclearBrandIds.has(conceptId));
+  if (identifiable.length) eligible = identifiable;
+  if (!eligible.length) {
+    const fallback = await selectFallback(input, facts, reason);
+    candidates.push(fallback.concept);
+    const score = provisionalScore(fallback.concept, reason);
+    scores.push(score);
+    eligible.push(score);
+  }
+
+  return tracer.step(
+    "concept-selection",
+    { inputs: {
+      candidateIds: candidates.map(({ id }) => id), criticAvailable,
+      unclearBrandIds: [...unclearBrandIds], eligibleIds: eligible.map(({ conceptId }) => conceptId),
+    } },
+    async () => {
+      const winner = eligible[0];
+      const chosen = candidates.find(({ id }) => id === winner.conceptId)!;
+      const runnerUp = eligible[1];
+      const rationale = chosen.id === "fallback"
+        ? `${reason} Selected a brief-specific graphic treatment.`
+        : `Selected “${chosen.title}” (${winner.total}/50${runnerUp ? `, next eligible pitch ${runnerUp.total}/50` : ""}). ${winner.notes}`;
+      return { chosen, candidates, scores, rationale };
+    },
+  );
 };
