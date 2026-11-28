@@ -3,7 +3,7 @@ import { applyBrandReviews, brandTestPrompt, brandTestSchema, brandTestSystem, p
 import { criticPrompt, criticSchema, criticSystem, parseReviews, provisionalScore } from "./critic.js";
 import { drawBranches, formatChecks, routeFormats } from "./directions.js";
 import { ask } from "./model.js";
-import { fallbackPitch, parsePitch, pitchPrompt, pitchSchema, pitchSystem, sourceFacts } from "./pitch.js";
+import { fallbackPitch, parsePitch, pickPitchReference, pitchPrompt, pitchSchema, pitchSystem, sourceFacts } from "./pitch.js";
 
 function describeError(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -25,10 +25,8 @@ function rank(left: ConceptScore, right: ConceptScore): number {
 
 export const selectConcept: SelectConcept = async (input) => {
   const { brief, budget, seed, history, tracer } = input;
-  const fast = budget === "fast";
-  const model = fast
-    ? process.env.CONCEPT_FAST_MODEL || "claude-haiku-4-5-20251001"
-    : process.env.CONCEPT_MODEL || "claude-sonnet-4-6";
+  const fast = budget === "draft" || budget === "fast";
+  const model = (fast ? process.env.CONCEPT_FAST_MODEL : undefined) || process.env.CONCEPT_MODEL || undefined;
   const criticModel = process.env.CONCEPT_CRITIC_MODEL || model;
   const facts = sourceFacts(input);
   const route = routeFormats(input);
@@ -43,17 +41,20 @@ export const selectConcept: SelectConcept = async (input) => {
   let reason = "No valid model pitch was returned.";
   let criticAvailable = false;
   let unclearBrandIds = new Set<string>();
+  let brandTestError: string | undefined;
 
   if (process.env.ANTHROPIC_API_KEY?.trim()) {
+    const reference = await pickPitchReference(input);
     const attempts = await Promise.allSettled(branches.map((branch) => ask({
       tracer,
       name: "concept-pitch",
       model,
       system: pitchSystem,
-      prompt: pitchPrompt(input, branch, facts),
+      prompt: pitchPrompt(input, branch, facts, reference?.index),
       schema: pitchSchema,
-      timeoutMs: fast ? 17_000 : 53_000,
-      meta: { seed, ...branch },
+      images: reference ? [reference.path] : undefined,
+      maxTokens: 3000,
+      meta: { seed, ...branch, attachedReferenceIndex: reference?.index },
     }, (value) => parsePitch(value, branch, facts))));
 
     const failures = attempts.flatMap((result, index) => {
@@ -70,15 +71,14 @@ export const selectConcept: SelectConcept = async (input) => {
 
     if (candidates.length) {
       const candidateOrder = candidates.map(({ id }) => id);
-      const timeoutMs = fast ? 10_000 : 30_000;
       const [editor, brand] = await Promise.allSettled([
         ask({
-          tracer, name: "concept-critic", model: criticModel, timeoutMs,
+          tracer, name: "concept-critic", model: criticModel, maxTokens: 2500,
           system: criticSystem, prompt: criticPrompt(input, candidates, facts), schema: criticSchema,
           meta: { candidateOrder, formatChecks: candidates.map(({ archetype }) => formatChecks[archetype]) },
         }, (value) => parseReviews(value, candidates)),
         ask({
-          tracer, name: "concept-redacted-brand-test", model: criticModel, timeoutMs,
+          tracer, name: "concept-redacted-brand-test", model: criticModel, maxTokens: 1800,
           system: brandTestSystem, prompt: brandTestPrompt(brief, candidates), schema: brandTestSchema,
           meta: { candidateOrder },
         }, (value) => parseBrandReviews(value, candidates)),
@@ -102,6 +102,8 @@ export const selectConcept: SelectConcept = async (input) => {
       if (brand.status === "fulfilled") {
         scores = applyBrandReviews(scores, brand.value);
         unclearBrandIds = new Set(brand.value.filter(({ verdict }) => verdict === "unclear").map(({ conceptId }) => conceptId));
+      } else {
+        brandTestError = describeError(brand.reason);
       }
     }
   } else {
@@ -122,7 +124,7 @@ export const selectConcept: SelectConcept = async (input) => {
   return tracer.step(
     "concept-selection",
     { inputs: {
-      candidateIds: candidates.map(({ id }) => id), criticAvailable,
+      candidateIds: candidates.map(({ id }) => id), criticAvailable, brandTestError,
       unclearBrandIds: [...unclearBrandIds], eligibleIds: eligible.map(({ conceptId }) => conceptId),
     } },
     async () => {
