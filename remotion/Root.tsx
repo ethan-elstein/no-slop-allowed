@@ -2,6 +2,7 @@ import React from "react";
 import { Composition } from "remotion";
 import type { CompositionProps } from "../src/types.js";
 import { Main, totalFrames } from "./Main.js";
+import { Sheet, type SheetProps } from "./Sheet.js";
 
 const defaults: CompositionProps = {
   width: 1080,
@@ -37,6 +38,20 @@ const defaults: CompositionProps = {
 };
 
 export const Root: React.FC = () => (
+  <>
+  <Composition
+    id="Sheet"
+    component={Sheet}
+    defaultProps={{ files: [], labels: [], cols: 6, cellW: 300, cellH: 170, title: "" } as SheetProps}
+    fps={30}
+    width={1920}
+    height={1080}
+    durationInFrames={1}
+    calculateMetadata={({ props }) => {
+      const rows = Math.ceil(props.files.length / props.cols);
+      return { width: props.cols * (props.cellW + 6) + 24, height: rows * (props.cellH + 6) + 60 };
+    }}
+  />
   <Composition
     id="Main"
     component={Main}
@@ -52,4 +67,5 @@ export const Root: React.FC = () => (
       durationInFrames: totalFrames(props),
     })}
   />
+  </>
 );

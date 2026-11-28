@@ -229,8 +229,9 @@ export async function makeAssets(
             break;
           }
           case "gen":
-            // one-take segments share the take's clip (made in the motion pass); no frame of their own
-            if (shot.continues) return budget === "draft" ? { ...base, placeholder: true } : base;
+            // one-take segments share the take's clip; each also gets its own cheap frame so that if the
+            // clip fails the film cuts between moments instead of holding one still for the whole take
+            if (shot.continues && budget === "draft") return { ...base, placeholder: true };
             break;
           default:
             return base;
@@ -252,6 +253,10 @@ export async function makeAssets(
             );
             opening = r.decision;
             frame = r.frame;
+          } else if (shot.continues) {
+            const root = list.shots.slice(0, list.shots.indexOf(shot)).reverse().find((x) => !x.continues);
+            const later = { ...shot, imagePrompt: `${root?.imagePrompt ?? ""}. Later in the same unbroken camera move: ${shot.purpose}` };
+            frame = await genFlux(ctx, later, refUrls);
           } else {
             frame = await genFlux(ctx, shot, refUrls);
           }
@@ -268,7 +273,10 @@ export async function makeAssets(
   );
   // one-take segments fall back to the take's opening frame (camera move) until motion replaces them
   for (let i = 1; i < shots.length; i++) {
-    if (shots[i].continues && !shots[i].imageFile) shots[i] = { ...shots[i], imageFile: shots[i - 1].imageFile, placeholder: shots[i - 1].placeholder, motion: "push-in" };
+    if (shots[i].continues && !shots[i].imageFile) {
+      const moves = ["push-in", "pan-left", "pull-out", "pan-right", "rise"] as const;
+      shots[i] = { ...shots[i], imageFile: shots[i - 1].imageFile, placeholder: shots[i - 1].placeholder, motion: moves[i % moves.length], kind: "overlay", lines: shots[i].lines?.length ? shots[i].lines : [shots[i].caption ?? shots[i].purpose.split(/[.;]/)[0].split(/\s+/).slice(0, 4).join(" ")] };
+    }
   }
   // A generated reveal wipes to the real product halfway through, so the payoff is the actual thing.
   const anchorIdx = refs.findIndex((r) => r.onScreen && (r.kind === "product" || r.kind === "packaging" || r.kind === "ui"));

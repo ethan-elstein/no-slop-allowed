@@ -22,3 +22,5 @@ outputs/*/final.mp4
 outputs/*/traces.json
 outputs/.tempo-test/
 outputs/run-many-*.json
+outputs/*/sheet.jpg
+outputs/qa/

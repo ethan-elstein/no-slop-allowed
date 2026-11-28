@@ -16,12 +16,14 @@ import { detectBeatGrid, snapToGrid, type BeatGrid } from "./stages/beat.js";
 import { makeTransition } from "./stages/transition.js";
 import { enforceFlatText } from "./stages/flattext.js";
 import { contactSheetReview } from "./stages/review.js";
+import { contactSheet } from "./stages/sheet.js";
 import { ledger, loadFalPrices } from "./cost.js";
 import { MODELS } from "./models.js";
 import { bundleProject, renderVideo } from "./stages/render.js";
 import { FileTracer } from "./tracer.js";
 import type { CompositionProps } from "./types.js";
 import { errMsg } from "./util.js";
+import { setDeadline } from "./deadline.js";
 
 const DIMENSIONS = {
   "9:16": [1080, 1920],
@@ -48,6 +50,8 @@ async function main() {
       seed: { type: "string" },
       budget: { type: "string", default: "standard" },
       "fresh-research": { type: "boolean", default: false },
+      // Minutes this run may take before it must render with whatever is ready (run-many passes the time left).
+      "deadline-min": { type: "string", default: "13" },
     },
   });
   const briefPath = positionals[0];
@@ -57,6 +61,7 @@ async function main() {
   }
   const seed = values.seed ? Number(values.seed) : Math.floor(Math.random() * 1e9);
   const budget: Budget = (["draft", "fast", "standard", "premium"] as const).find((b) => b === values.budget) ?? "standard";
+  setDeadline(Number(values["deadline-min"]) || 13);
 
   const brief = await parseBrief(briefPath);
   const runId = `${new Date().toISOString().replace(/[-:]/g, "").replace(/\..+/, "").replace("T", "-")}-${seed % 10000}`;
@@ -248,6 +253,14 @@ async function main() {
     // Latest run is promoted to outputs/<slug>/final.mp4 + traces.json
     const finalVideo = join(outDir, "final.mp4");
     await copyFile(runVideo, finalVideo);
+    // QA contact sheet next to the film (best effort; never fails the run).
+    try {
+      const sheet = await contactSheet(runVideo, join(workDir, "sheet.jpg"));
+      await copyFile(sheet, join(outDir, "sheet.jpg"));
+      tracer.note("contact_sheet_file", `outputs/${brief.slug}/sheet.jpg`);
+    } catch (err) {
+      fallbacks.push(`contact sheet: ${errMsg(err)}`);
+    }
     tracer.note("fallbacks_used", fallbacks);
     tracer.note("elapsed_sec", Math.round((Date.now() - t0) / 1000));
     const cost = ledger();

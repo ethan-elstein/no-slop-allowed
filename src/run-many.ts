@@ -50,7 +50,11 @@ function runOne(brief: string, budget: string, seed: number): Promise<{ code: nu
   const tag = basename(brief, ".md");
   const start = Date.now();
   return new Promise((done) => {
-    const child = spawn("npx", ["tsx", "src/run.ts", brief, "--budget", budget, "--seed", String(seed)], { stdio: ["ignore", "pipe", "pipe"] });
+    // Each run gets the time left before the batch deadline, minus a minute of margin for the last render.
+    const minutesLeft = Math.max(4, (deadlineMs - (Date.now() - t0)) / 60_000 - 1);
+    const child = spawn("npx", ["tsx", "src/run.ts", brief, "--budget", budget, "--seed", String(seed), "--deadline-min", minutesLeft.toFixed(1)], {
+      stdio: ["ignore", "pipe", "pipe"],
+    });
     const prefix = (buf: Buffer) =>
       buf
         .toString()

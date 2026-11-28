@@ -4,6 +4,7 @@ import { falRun } from "../fal.js";
 import { MODELS } from "../models.js";
 import type { RenderedShot } from "../types.js";
 import { download, errMsg } from "../util.js";
+import { waitCap, within } from "../deadline.js";
 
 const CAMERA: Record<RenderedShot["motion"], string> = {
   "push-in": "slow push-in toward the subject",
@@ -14,7 +15,34 @@ const CAMERA: Record<RenderedShot["motion"], string> = {
   static: "locked-off camera, only the subject moves",
 };
 
-/** Premium uses Kling v4 (better motion, ~$0.47 per 3s clip); standard/fast the cheap minimax model. */
+/** One image-to-video request; Kling v4 ($0.157/s, better motion) or minimax ($0.019/s, fast). */
+async function requestClip(tracer: Tracer, name: string, imageUrl: string, prompt: string, seconds: number, kling: boolean, timeoutMs: number) {
+  const out = kling
+    ? await falRun<{ video?: { url: string } }>(
+        tracer,
+        `${name}-kling`,
+        MODELS.imageToVideo,
+        { start_image_url: imageUrl, prompt, duration: Math.max(3, Math.min(10, Math.ceil(seconds))), resolution: "1080p" },
+        { timeoutMs, tries: 1 },
+      )
+    : await falRun<{ video?: { url: string } }>(
+        tracer,
+        `${name}-minimax`,
+        MODELS.imageToVideoCheap,
+        { image_url: imageUrl, prompt, duration: Math.max(5, Math.min(10, Math.ceil(seconds))), resolution: "768P", prompt_expansion_mode: "balanced" },
+        { timeoutMs, tries: 1 },
+      );
+  if (!out.video?.url) throw new Error("no video returned");
+  return out.video.url;
+}
+
+/**
+ * Premium: request Kling and minimax together; use Kling if it lands within its
+ * window (≤4 min, less when the run is short on time), else the minimax clip, else
+ * null (the shot keeps its still). Measured under load: Kling took 5–6 min or timed
+ * out on 3 of 5 clips while TTS took ~5 min, so nothing waits on one model alone.
+ * Standard/fast: minimax only.
+ */
 async function animate(
   tracer: Tracer,
   name: string,
@@ -22,24 +50,15 @@ async function animate(
   prompt: string,
   seconds: number,
   premium: boolean,
-): Promise<string> {
-  const out = premium
-    ? await falRun<{ video?: { url: string } }>(
-        tracer,
-        name,
-        MODELS.imageToVideo,
-        { start_image_url: imageUrl, prompt, duration: Math.max(3, Math.min(10, Math.ceil(seconds))), resolution: "1080p" },
-        { timeoutMs: 360_000, tries: 1 },
-      )
-    : await falRun<{ video?: { url: string } }>(
-        tracer,
-        name,
-        MODELS.imageToVideoCheap,
-        { image_url: imageUrl, prompt, duration: Math.max(5, Math.min(10, Math.ceil(seconds))), resolution: "768P", prompt_expansion_mode: "balanced" },
-        { timeoutMs: 300_000, tries: 1 },
-      );
-  if (!out.video?.url) throw new Error("no video returned");
-  return out.video.url;
+): Promise<{ url: string; model: string } | null> {
+  const cheapWait = waitCap(180_000, 150_000);
+  const cheap = requestClip(tracer, name, imageUrl, prompt, seconds, false, cheapWait).then((url) => ({ url, model: MODELS.imageToVideoCheap }));
+  if (!premium) return within(cheap, cheapWait);
+  const klingWait = waitCap(240_000, 150_000);
+  const kling = requestClip(tracer, name, imageUrl, prompt, seconds, true, klingWait).then((url) => ({ url, model: MODELS.imageToVideo }));
+  const best = await within(kling, klingWait);
+  if (best) return best;
+  return within(cheap, Math.max(5_000, waitCap(60_000, 120_000)));
 }
 
 /**
@@ -69,7 +88,7 @@ export async function makeMotion(
     const segs = shots.slice(start, end);
     const length = segs.reduce((a, s) => a + s.durationSec, 0) + 1; // +1s margin for later beat snapping
     try {
-      const url = await animate(
+      const got = await animate(
         tracer,
         `motion-take-${root.id}`,
         frameUrls[root.id],
@@ -80,8 +99,9 @@ export async function makeMotion(
         length,
         premium,
       );
+      if (!got) throw new Error("no clip ready before the deadline");
       const rel = join("clips", `${root.id}-take.mp4`);
-      await download(url, join(workDir, rel), 180_000);
+      await download(got.url, join(workDir, rel), 120_000);
       let offset = 0;
       return shots.map((s, i) => {
         if (i < start || i >= end) return s;
@@ -90,7 +110,7 @@ export async function makeMotion(
         return out;
       });
     } catch (err) {
-      fallbacks.push(`motion-take-${root.id}: ${errMsg(err)}; segments hold the opening frame with camera moves`);
+      fallbacks.push(`motion-take-${root.id}: ${errMsg(err)}; segments cut between their own generated frames`);
       return shots;
     }
   }
@@ -104,10 +124,11 @@ export async function makeMotion(
   ].filter((s, i, a): s is RenderedShot => !!s && a.indexOf(s) === i);
   const pick = key.slice(0, premium ? 3 : 2);
   const done = new Map<string, string>();
+  const used: string[] = [];
   await Promise.all(
     pick.map(async (shot) => {
       try {
-        const url = await animate(
+        const got = await animate(
           tracer,
           `motion-${shot.id}`,
           frameUrls[shot.id],
@@ -115,13 +136,16 @@ export async function makeMotion(
           premium ? 3 : 5,
           premium,
         );
+        if (!got) throw new Error("no clip ready before the deadline");
         const rel = join("clips", `${shot.id}.mp4`);
-        await download(url, join(workDir, rel), 120_000);
+        await download(got.url, join(workDir, rel), 90_000);
+        used.push(`${shot.id}: ${got.model}`);
         done.set(shot.id, rel);
       } catch (err) {
         fallbacks.push(`motion-${shot.id}: ${errMsg(err)}; kept the still with a camera move`);
       }
     }),
   );
+  if (used.length) fallbacks.push(`motion models used — ${used.join("; ")}`);
   return shots.map((s) => (done.has(s.id) ? { ...s, videoFile: done.get(s.id)! } : s));
 }

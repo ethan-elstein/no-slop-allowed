@@ -29,6 +29,7 @@ interface Sample {
 interface Verdict {
   cohesion: string;
   genericAd?: { verdict: boolean; why: string; convert: string[] };
+  faults?: { image: number; shotId: string; fault: string }[];
   shots: { shotId: string; issue: string | null; action: CaptionAction }[];
   repeats: { shotIds: string[]; note: string }[];
   motion: { shotId: string; firstBadImage: number | null; reason: string }[];
@@ -125,9 +126,10 @@ Check:
 3. Repeats: shots that look like the same frame twice (same image, same framing). List them.
 4. Motion clips: for each clip, the number of the FIRST image where it goes wrong (melting/warping product, extra fingers, garbled text appearing, sudden morph), or null if all its frames are fine.
 5. Copy: rewrite ONLY the lines listed above as stock phrasing (if any); keep the meaning and any factual claim exactly, and the length (max 6 words). Otherwise return [].
-6. Generic-ad check: does the film read as a generic tech or Apple-style ad — slogans on flat colour, minimal white/black type cards, a hero-product-spin look? Say yes/no and why, and list the ids of any "type" or "stat" shots that should move onto pictures (they'll be converted to words over a neighbouring image).
+6. Render faults (be strict — these are bugs, not taste): text cut off at a frame edge, text too small to read on a phone, a frame that is mostly empty (e.g. a big blank white page), broken or missing imagery, and the same picture held for more than ~3 seconds. List each with the image number and shot id.
+7. Generic-ad check: does the film read as a generic tech or Apple-style ad — slogans on flat colour, minimal white/black type cards, a hero-product-spin look? Say yes/no and why, and list the ids of any "type" or "stat" shots that should move onto pictures (they'll be converted to words over a neighbouring image).
 
-Return { "cohesion": string, "genericAd": { "verdict": boolean, "why": string, "convert": string[] }, "shots": [{ "shotId": string, "issue": string|null, "action": "ok"|"caption-top"|"caption-bottom"|"scrim"|"drop-caption" }], "repeats": [{ "shotIds": string[], "note": string }], "motion": [{ "shotId": string, "firstBadImage": number|null, "reason": string }], "copy": [{ "shotId": string, "field": "caption"|"line"|"endCard", "from": string, "to": string }] }`,
+Return { "cohesion": string, "faults": [{ "image": number, "shotId": string, "fault": string }], "genericAd": { "verdict": boolean, "why": string, "convert": string[] }, "shots": [{ "shotId": string, "issue": string|null, "action": "ok"|"caption-top"|"caption-bottom"|"scrim"|"drop-caption" }], "repeats": [{ "shotIds": string[], "note": string }], "motion": [{ "shotId": string, "firstBadImage": number|null, "reason": string }], "copy": [{ "shotId": string, "field": "caption"|"line"|"endCard", "from": string, "to": string }] }`,
       });
     } catch (err) {
       log.error = errMsg(err);
@@ -200,6 +202,7 @@ Return { "cohesion": string, "genericAd": { "verdict": boolean, "why": string, "
       log.applied.push(done ? `${c.shotId}: copy "${c.from}" → "${c.to}"` : `${c.shotId}: copy suggestion not applied (text not found): "${c.to}"`);
     }
     for (const r of verdict.repeats ?? []) log.applied.push(`repeat noted (not auto-fixed): ${r.shotIds.join(", ")} — ${r.note}`);
+    for (const f of verdict.faults ?? []) log.applied.push(`FAULT ${f.shotId} (image ${f.image}): ${f.fault}`);
     // Generic-ad check: move the named type/stat cards onto pictures.
     let outShots: RenderedShot[] = shots;
     if (verdict.genericAd?.verdict) {

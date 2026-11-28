@@ -15,6 +15,7 @@ import {
 import type { Bg, CompositionProps, Motion, RenderedShot } from "../src/types.js";
 import type { StylePack } from "../src/style.js";
 import { FAMILY, SINGLE_WEIGHT } from "./fonts.js";
+import { fitText } from "@remotion/layout-utils";
 
 /**
  * Renderer. Every scene has a visible action or state change; camera travel is
@@ -136,6 +137,29 @@ function useIn(delay = 0, p?: CompositionProps) {
   const frame = step > 1 ? Math.floor(raw / step) * step : raw;
   const { fps } = useVideoConfig();
   return spring({ frame: frame - delay, fps, config: { damping: 200, mass: 0.45 } });
+}
+
+/**
+ * Largest font size at which `text` fits `width` in the pack's real font (measured in
+ * the browser, not estimated), capped at `max`. Every big type element uses this, so
+ * nothing bleeds off the frame at any aspect ratio.
+ */
+function fitSize(p: CompositionProps, text: string, width: number, max: number, which: "display" | "text" = "display"): number {
+  const st = styleOf(p);
+  const key = which === "display" ? st.display : st.text;
+  try {
+    const { fontSize } = fitText({
+      text: text || " ",
+      withinWidth: width,
+      fontFamily: FAMILY[key],
+      fontWeight: SINGLE_WEIGHT.has(key) ? 400 : which === "display" ? 800 : 700,
+      letterSpacing: key === "bebas" ? "0.01em" : ["spaceMono", "plexMono", "courier"].includes(key) ? "0px" : "-0.02em",
+      validateFontIsLoaded: false,
+    });
+    return Math.max(8, Math.min(max, fontSize * 0.97));
+  } catch {
+    return Math.max(8, Math.min(max, width / Math.max(2, text.length * 0.6)));
+  }
 }
 
 /** Display type in the pack's headline font. */
@@ -355,7 +379,7 @@ const PhotoScene: React.FC<SceneProps> = ({ shot, p, frames, bg }) => {
         />
         <Img
           src={staticFile(shot.imageFile)}
-          style={{ maxWidth: "100%", maxHeight: "68%", objectFit: "contain", transform: `translateY(${y}%) ${transform}` }}
+          style={{ width: "100%", height: "68%", objectFit: "contain", transform: `translateY(${y}%) ${transform}` }}
         />
       </AbsoluteFill>
     );
@@ -409,14 +433,6 @@ const PlaceholderScene: React.FC<SceneProps> = ({ shot, p, frames, bg }) => {
           }}
         />
       )}
-      <AbsoluteFill style={{ justifyContent: "center", padding: width * 0.08 }}>
-        <div style={{ fontFamily: FONTS.mono, fontSize: width * 0.03, color: "#fff", background: "rgba(0,0,0,0.55)", padding: width * 0.03, lineHeight: 1.35 }}>
-          <div style={{ opacity: 0.6, marginBottom: width * 0.015 }}>
-            AI SHOT · {shot.motion} · {shot.durationSec}s{shot.beat ? ` · ${shot.beat}` : ""}
-          </div>
-          {shot.imagePrompt}
-        </div>
-      </AbsoluteFill>
     </AbsoluteFill>
   );
 };
@@ -430,7 +446,8 @@ const TypeScene: React.FC<SceneProps> = ({ shot, p, frames, bg, startSec, box })
   const lines = (shot.lines?.length ? shot.lines : [shot.caption ?? p.brandName]).map((l) => applyCase(l, p.type.case));
   const longest = Math.max(...lines.map((l) => l.length), 4);
   // 0.58 em per character is a safe average for bold grotesk; keep every line inside the box.
-  const size = Math.min(width * 0.2, (width * 0.84) / (longest * 0.58), (height * 0.8) / (lines.length * 1.02));
+  const widest = lines.reduce((a, l) => (l.length > a.length ? l : a), "");
+  const size = Math.min(width * 0.2, fitSize(p, widest, width * 0.86, height), (height * 0.8) / (lines.length * 1.02));
   const ink = inkOn(bg);
   const accent = accentOn(p, bg);
   const st = styleOf(p);
@@ -441,7 +458,7 @@ const TypeScene: React.FC<SceneProps> = ({ shot, p, frames, bg, startSec, box })
     // Poster: one line at a time, set so big it bleeds off the frame, swapped on the beat.
     const idx = Math.max(0, beats.filter((b, i) => i === 0 || frame >= b).length - 1);
     const line = lines[Math.min(idx, lines.length - 1)];
-    const big = Math.min(height * 0.62, (width * 1.15) / (Math.max(line.length, 2) * 0.5));
+    const big = fitSize(p, line, width * 0.9, height * 0.42);
     const at = idx === 0 ? -2 : beats[idx];
     const s = snap(frame, at, 3);
     return (
@@ -455,7 +472,8 @@ const TypeScene: React.FC<SceneProps> = ({ shot, p, frames, bg, startSec, box })
     const all = lines.join("\n");
     const chars = Math.floor(interpolate(frame, [0, frames * 0.6], [Math.min(3, all.length), all.length], { extrapolateRight: "clamp" }));
     const shown = all.slice(0, chars);
-    const msize = Math.min(width * 0.09, (width * 0.86) / (longest * 0.62), (height * 0.75) / (lines.length * 1.3));
+    const widestT = lines.reduce((a, l) => (l.length > a.length ? l : a), "");
+    const msize = Math.max(Math.min(width, height) * 0.055, Math.min(fitSize(p, `> ${widestT}`, width * 0.86, width * 0.11), (height * 0.75) / (lines.length * 1.3)));
     return (
       <AbsoluteFill style={{ justifyContent: "center", padding: width * 0.07 }}>
         <div style={{ ...typeStyle(p, msize), color: ink, whiteSpace: "pre", lineHeight: 1.25 }}>
@@ -470,7 +488,8 @@ const TypeScene: React.FC<SceneProps> = ({ shot, p, frames, bg, startSec, box })
     // Cut-out ransom note: each word its own scrap, font, colour and tilt; words slap down one by one.
     const words = lines.join(" ").split(/\s+/);
     const per = Math.max(2, Math.floor((frames * 0.5) / Math.max(1, words.length)));
-    const rsize = Math.min(width * 0.14, (width * 0.9) / (Math.min(longest, 14) * 0.62));
+    const longestWord = lines.join(" ").split(/\s+/).reduce((a, w) => (w.length > a.length ? w : a), "");
+    const rsize = Math.min(width * 0.14, fitSize(p, longestWord, width * 0.7, width * 0.14));
     return (
       <AbsoluteFill style={{ justifyContent: "center", alignItems: "center", padding: width * 0.06 }}>
         <div style={{ display: "flex", flexWrap: "wrap", justifyContent: "center", gap: rsize * 0.18, maxWidth: "94%" }}>
@@ -538,7 +557,8 @@ const OverlayScene: React.FC<SceneProps> = (props) => {
   const transform = useMotion(shot.motion, frames, p);
   if (!shot.imageFile) return <TypeScene {...props} />;
   const src = staticFile(shot.imageFile);
-  const knockout = hash01(shot.id, 9) > 0.5 && styleOf(p).typeLayout !== "typewriter";
+  const shortest = Math.max(...(shot.lines?.length ? shot.lines : [shot.caption ?? p.brandName]).map((l) => l.length));
+  const knockout = hash01(shot.id, 9) > 0.5 && styleOf(p).typeLayout !== "typewriter" && shortest <= 12;
   if (!knockout) {
     return (
       <AbsoluteFill>
@@ -552,7 +572,7 @@ const OverlayScene: React.FC<SceneProps> = (props) => {
   const beats = beatOffsets(p, startSec, lines.length, Math.round(frames * 0.5));
   const idx = Math.max(0, beats.filter((b, i) => i === 0 || frame >= b).length - 1);
   const line = lines[Math.min(idx, lines.length - 1)];
-  const big = Math.min(height * 0.6, (width * 1.05) / (Math.max(line.length, 2) * 0.52));
+  const big = fitSize(p, line, width * 0.88, height * 0.4);
   const s = snap(frame, idx === 0 ? -2 : beats[idx], 4);
   return (
     <AbsoluteFill style={{ justifyContent: "center", alignItems: "center", overflow: "hidden" }}>
@@ -594,7 +614,7 @@ const StatScene: React.FC<SceneProps> = ({ shot, p, frames, bg }) => {
     shown = `${m[1]}${n.toLocaleString("en-US", { minimumFractionDigits: decimals, maximumFractionDigits: decimals })}${m[3]}`;
   }
   const labelIn = useIn(5, p);
-  const size = Math.min(height * 0.42, (width * 0.84) / (Math.max(value.length, 3) * 0.58));
+  const size = Math.min(height * 0.42, fitSize(p, value, width * 0.84, height));
   return (
     <AbsoluteFill style={{ justifyContent: "center", padding: width * 0.08 }}>
       <div style={{ ...typeStyle(p, size), color: accent, whiteSpace: "nowrap" }}>{shown}</div>
@@ -630,7 +650,9 @@ const UiScene: React.FC<SceneProps> = ({ shot, p, frames, bg }) => {
   const hasAction = !!ui.action;
   const typeEnd = Math.round(frames * (hasAction || ui.result ? 0.4 : 0.7));
   const per = Math.max(5, Math.floor((typeEnd - 4) / Math.max(1, ui.items.length)));
-  const fs = width * 0.036;
+  // Screen capture fills the frame, so its type scales with the frame's short side (readable at 9:16).
+  const longestItem = [ui.title, ui.action ?? "", ...ui.items].reduce((a, t) => (t.length > a.length ? t : a), "");
+  const fs = ui.style === "screen" ? Math.min(fitSize(p, longestItem, width * 0.8, Math.min(width, height) * 0.062), width * 0.062) : width * 0.036;
   const clickAt = Math.round(frames * 0.55);
   const resultAt = hasAction ? clickAt + 2 : Math.round(frames * 0.5);
   const showResult = !!ui.result && frame >= resultAt;
@@ -642,7 +664,7 @@ const UiScene: React.FC<SceneProps> = ({ shot, p, frames, bg }) => {
   const cardX = (width - cardW) / 2;
   const cardH = screen ? height : Math.min(height * 0.7, width * 1.05);
   const cardY = (height - cardH) / 2;
-  const btnW = fs * 6.5;
+  const btnW = Math.min(cardW * 0.6, fs * 6.5);
   const btnH = fs * 2.1;
   const btnX = cardX + cardW - btnW - width * 0.04;
   const btnY = cardY + cardH - btnH - width * 0.04;
@@ -653,9 +675,11 @@ const UiScene: React.FC<SceneProps> = ({ shot, p, frames, bg }) => {
   const ripple = interpolate(frame, [clickAt, clickAt + 10], [0, 1], { extrapolateLeft: "clamp", extrapolateRight: "clamp" });
 
   // Screen capture: the view zooms toward the button as the cursor arrives, like a screen-recording edit.
-  const zoom = screen ? interpolate(frame, [typeEnd - 4, clickAt], [1, 1.45], { extrapolateLeft: "clamp", extrapolateRight: "clamp", easing: Easing.inOut(Easing.cubic) }) : 1;
+  // Gentle push while typing, then a modest zoom toward the button for the click (never so far the content leaves frame).
+  // Gentle push from the centre only: scaling about the button pushed the page's left edge out of frame.
+  const zoom = screen ? interpolate(frame, [0, clickAt], [1, 1.03], { extrapolateLeft: "clamp", extrapolateRight: "clamp", easing: Easing.inOut(Easing.cubic) }) : 1;
   return (
-    <AbsoluteFill style={{ transform: `scale(${zoom})`, transformOrigin: `${btnX + btnW / 2}px ${btnY + btnH / 2}px` }}>
+    <AbsoluteFill style={{ transform: `scale(${zoom})`, transformOrigin: "50% 50%" }}>
       <div
         style={{
           position: "absolute",
@@ -679,7 +703,7 @@ const UiScene: React.FC<SceneProps> = ({ shot, p, frames, bg }) => {
           ))}
           <div style={{ marginLeft: width * 0.02, fontSize: fs * 0.85, color: "#555", fontWeight: 600 }}>{ui.title}</div>
         </div>
-        <div style={{ padding: width * 0.04, display: "flex", flexDirection: "column", gap: width * 0.022, opacity: showResult ? 1 - 0.85 * resultIn : 1 }}>
+        <div style={{ padding: screen ? fs * 1.1 : width * 0.04, paddingTop: screen ? fs * 1.4 : width * 0.04, display: "flex", flexDirection: "column", gap: screen ? fs * 0.9 : width * 0.022, opacity: showResult ? 1 - 0.85 * resultIn : 1 }}>
           {ui.items.map((item, i) => {
             const start = 4 + i * per;
             if (frame < start) return null;
@@ -1012,7 +1036,7 @@ const EndCard: React.FC<{ p: CompositionProps }> = ({ p }) => {
         </>
       ) : null}
       <div style={{ overflow: "hidden" }}>
-        <div style={{ ...typeStyle(p, width * 0.12), color: head, transform: `translateY(${(1 - s) * 105}%)` }}>{applyCase(p.endCard.headline, p.type.case)}</div>
+        <div style={{ ...typeStyle(p, fitSize(p, applyCase(p.endCard.headline, p.type.case), width * 0.84, width * 0.13)), color: head, transform: `translateY(${(1 - s) * 105}%)` }}>{applyCase(p.endCard.headline, p.type.case)}</div>
       </div>
       <div style={{ height: width * 0.012, width: `${bar * 30}%`, background: over ? (p.palette[1] ?? accent) : accent, margin: `${width * 0.04}px 0` }} />
       {p.endCard.sub ? <div style={{ ...textStyle(p, width * 0.045, 600), color: head, opacity: bar * 0.85 }}>{p.endCard.sub}</div> : null}
