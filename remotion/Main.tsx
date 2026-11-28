@@ -188,8 +188,9 @@ const TypeScene: React.FC<{ shot: RenderedShot; p: CompositionProps; bg: string 
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
   const lines = (shot.lines?.length ? shot.lines : [shot.caption ?? p.brandName]).map((l) => applyCase(l, p.type.case));
+  const { height } = useVideoConfig();
   const longest = Math.max(...lines.map((l) => l.length), 4);
-  const size = Math.min(width * 0.2, (width * 0.86) / (longest * 0.55));
+  const size = Math.min(width * 0.2, (width * 0.86) / (longest * 0.55), (height * 0.8) / (lines.length * 0.98));
   const ink = inkOn(bg);
   const accent = accentOn(p, bg);
   return (
@@ -231,9 +232,12 @@ const StatScene: React.FC<{ shot: RenderedShot; p: CompositionProps; frames: num
     shown = `${m[1]}${n.toLocaleString("en-US", { minimumFractionDigits: decimals, maximumFractionDigits: decimals })}${m[3]}`;
   }
   const labelIn = useIn(12);
+  const { height } = useVideoConfig();
+  const finalLen = Math.max(value.length, 3);
+  const size = Math.min(height * 0.42, (width * 0.84) / (finalLen * 0.58));
   return (
     <AbsoluteFill style={{ justifyContent: "center", padding: width * 0.08 }}>
-      <div style={{ ...typeStyle(p, Math.min(width * 0.3, (width * 0.9) / (Math.max(shown.length, 3) * 0.6))), color: accent }}>{shown}</div>
+      <div style={{ ...typeStyle(p, size), color: accent, whiteSpace: "nowrap" }}>{shown}</div>
       <div style={{ ...typeStyle(p, width * 0.07), color: ink, opacity: labelIn, marginTop: width * 0.03 }}>
         {applyCase(shot.stat?.label ?? "", p.type.case)}
       </div>
