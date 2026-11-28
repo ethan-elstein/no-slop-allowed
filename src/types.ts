@@ -1,3 +1,4 @@
+import type { StylePack } from "./style.js";
 /** Harness-internal types (not part of the Codex contract). */
 
 export type Motion = "push-in" | "pull-out" | "pan-left" | "pan-right" | "rise" | "static";
@@ -50,6 +51,8 @@ export interface ShotList {
   type: { family: "grotesk" | "serif" | "mono" | "condensed"; case: "upper" | "lower" | "sentence"; weight: 400 | 600 | 800 };
   /** Style suffix appended to every image prompt for consistency */
   styleSuffix: string;
+  /** Shots removed for exceeding the style pack's scene limits (for the trace) */
+  dropped?: string[];
 }
 
 export interface RenderedShot extends Shot {
@@ -94,6 +97,10 @@ export interface CompositionProps {
   beat: BeatInfo | null;
   /** Start of the reveal shot: the music dips just before it */
   revealSec: number | null;
+  /** Style pack (fonts, captions, grade, motion feel); null = legacy defaults */
+  style: StylePack | null;
+  /** Voice playback speed (pitch-preserving); 1 = as generated */
+  voiceRate: number;
 }
 
 export interface AudioTrack {
@@ -104,4 +111,6 @@ export interface AudioTrack {
   label: string;
   /** True when this line starts before its shot's cut (a J-cut) */
   jcut?: boolean;
+  /** Leading silence in the source file to skip, in source seconds */
+  trimStartSec?: number;
 }

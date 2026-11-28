@@ -10,7 +10,8 @@ import { research } from "./stages/research.js";
 import { makeShotList } from "./stages/shotlist.js";
 import { makeAssets } from "./stages/assets.js";
 import { makeMotion } from "./stages/motion.js";
-import { makeAudio, placeVoice } from "./stages/audio.js";
+import { makeAudio, placeVoice, VOICE_RATE } from "./stages/audio.js";
+import { pickStyle } from "./style.js";
 import { detectBeatGrid, snapToGrid, type BeatGrid } from "./stages/beat.js";
 import { makeTransition } from "./stages/transition.js";
 import { contactSheetReview } from "./stages/review.js";
@@ -94,7 +95,11 @@ async function main() {
     tracer.note("concept", conceptOut);
     log(`concept: [${concept.archetype}] "${concept.title}" — ${concept.logline}`);
 
-    const list = await makeShotList(brief, res, concept, budget, tracer);
+    const style = pickStyle(concept.archetype, seed);
+    tracer.note("style", style);
+    log(`style: ${style.archetype}/${style.id} (${style.display} + ${style.text}, ${style.caption} captions, ${style.typeLayout} type, ${style.grade} grade, shots ${style.shotSec.join("–")}s)`);
+
+    const list = await makeShotList(brief, res, concept, budget, style, tracer);
     tracer.note("shot_list", list);
     log(`shot list: ${list.shots.map((s) => s.kind).join(" ")}`);
 
@@ -110,12 +115,12 @@ async function main() {
       );
     }
 
-    const endCardSec = 2;
+    const endCardSec = 1.5;
     // Motion, the optional transition and audio are independent; run them together.
     const [moved, bridged, audio] = await Promise.all([
       makeMotion(assets.shots, assets.frameUrls, budget, workDir, tracer, fallbacks),
       makeTransition(assets.shots, assets.frameUrls, budget, workDir, tracer, fallbacks),
-      makeAudio(brief, res, concept, assets.shots, endCardSec, budget, workDir, tracer, fallbacks),
+      makeAudio(brief, res, concept, assets.shots, endCardSec, budget, style, workDir, tracer, fallbacks),
     ]);
     // Merge: the transition clip wins over the single-shot motion clip for its shot; audio sets minimum lengths.
     const fittedDur = new Map((audio?.shots ?? []).map((s) => [s.id, s.durationSec]));
@@ -156,6 +161,15 @@ async function main() {
 
     // Voice goes on the final timeline (with one J-cut onto the reveal); music dips before the reveal.
     const voice = audio ? placeVoice(shots, audio.clips) : [];
+    // Lines may run on over later shots; if the last one outlasts the picture, hold the last shot a bit longer.
+    {
+      const pictureEnd = shots.reduce((a, s) => a + s.durationSec, 0);
+      const voiceEnd = voice.reduce((a, v) => Math.max(a, v.startSec + v.durationSec), 0);
+      if (voiceEnd + 0.25 > pictureEnd && shots.length) {
+        const last = shots[shots.length - 1];
+        shots = [...shots.slice(0, -1), { ...last, durationSec: Math.round((last.durationSec + voiceEnd + 0.25 - pictureEnd) * 100) / 100 }];
+      }
+    }
     let revealSec: number | null = null;
     {
       let t = 0;
@@ -187,6 +201,8 @@ async function main() {
       voice,
       beat: grid ? { periodSec: grid.periodSec, firstBeatSec: grid.firstBeatSec, verified: grid.verified } : null,
       revealSec,
+      style,
+      voiceRate: VOICE_RATE,
     };
 
     // Remotion copies the run dir into the bundle at bundle time, so bundle only once every asset exists.

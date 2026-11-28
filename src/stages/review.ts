@@ -122,7 +122,7 @@ Check:
 2. Text safe zones: for each shot with a caption, does the text cover the product/subject or sit on a busy area that hurts legibility? Choose an action: "ok", "caption-top", "caption-bottom" (move it to emptier space), "scrim" (keep it but add a soft gradient behind it), "drop-caption" (it can't be placed cleanly). Shots without captions are "ok".
 3. Repeats: shots that look like the same frame twice (same image, same framing). List them.
 4. Motion clips: for each clip, the number of the FIRST image where it goes wrong (melting/warping product, extra fingers, garbled text appearing, sudden morph), or null if all its frames are fine.
-5. Copy: rewrite only flagged or clearly stock/cliché on-screen lines; keep meaning and length (max 6 words).
+5. Copy: rewrite ONLY the lines listed above as stock phrasing (if any); keep the meaning and any factual claim exactly, and the length (max 6 words). Otherwise return [].
 
 Return { "cohesion": string, "shots": [{ "shotId": string, "issue": string|null, "action": "ok"|"caption-top"|"caption-bottom"|"scrim"|"drop-caption" }], "repeats": [{ "shotIds": string[], "note": string }], "motion": [{ "shotId": string, "firstBadImage": number|null, "reason": string }], "copy": [{ "shotId": string, "field": "caption"|"line"|"endCard", "from": string, "to": string }] }`,
       });
@@ -163,7 +163,13 @@ Return { "cohesion": string, "shots": [{ "shotId": string, "issue": string|null,
       log.applied.push(`${s.id}: motion bad from ${clipSamples[badIdx].atSec}s (${m.reason}); hold frame at ${goodAt}s`);
     }
     let endCard = props.endCard;
+    // Only flagged stock phrasing may be rewritten: free rewrites changed factual claims in phase A.
+    const flagged = new Set(log.stockCopyFlags.map((f) => f.text));
     for (const c of verdict.copy ?? []) {
+      if (!flagged.has(c.from)) {
+        log.applied.push(`${c.shotId}: copy suggestion ignored (not flagged as stock): "${c.from}"`);
+        continue;
+      }
       if (!c.to?.trim() || c.to.split(/\s+/).length > 8) continue;
       let done = false;
       if (c.field === "endCard" && endCard.headline === c.from) {

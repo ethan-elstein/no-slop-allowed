@@ -12,6 +12,7 @@
     "@anthropic-ai/sdk": "1.14.0",
     "@fal-ai/client": "1.11.0",
     "@remotion/bundler": "4.0.547",
+    "@remotion/google-fonts": "^4.0.547",
     "@remotion/renderer": "4.0.547",
     "dotenv": "18.0.10",
     "p-limit": "7.3.3",

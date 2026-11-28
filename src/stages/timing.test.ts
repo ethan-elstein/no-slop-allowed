@@ -40,11 +40,11 @@ test("placeVoice never overlaps lines and J-cuts onto the reveal only when there
   const voice = placeVoice(shots, clips);
   assert.equal(voice.length, 2);
   assert.equal(voice[1].jcut, true);
-  assert.ok(Math.abs(voice[1].startSec - (6 - 0.35)) < 0.01, "reveal line starts 0.35s before its cut");
-  assert.ok(voice[1].startSec >= voice[0].startSec + voice[0].durationSec + 0.15, "no overlap");
+  assert.ok(Math.abs(voice[1].startSec - (6 - 0.3)) < 0.01, "reveal line starts 0.3s before its cut");
+  assert.ok(voice[1].startSec >= voice[0].startSec + voice[0].durationSec + 0.1, "no overlap");
 
   // A long previous line leaves no room: no J-cut, still no overlap.
-  const tight = placeVoice(shots, [{ ...clips[0], seconds: 5.6 }, clips[1]]);
+  const tight = placeVoice(shots, [{ ...clips[0], seconds: 5.7 }, clips[1]]);
   assert.equal(tight[1].jcut, undefined);
-  assert.ok(tight[1].startSec >= tight[0].startSec + tight[0].durationSec + 0.15);
+  assert.ok(tight[1].startSec >= tight[0].startSec + tight[0].durationSec + 0.1);
 });

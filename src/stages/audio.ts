@@ -5,6 +5,7 @@ import { falRun } from "../fal.js";
 import { llmJson } from "../llm.js";
 import { MODELS } from "../models.js";
 import type { AudioTrack, RenderedShot } from "../types.js";
+import type { StylePack } from "../style.js";
 import { download, errMsg } from "../util.js";
 import { selectVoiceTake, SPOKEN_WORDS_PER_SEC, wordBudget, type VoiceLine, type VoiceTake } from "./voice-copy.js";
 
@@ -43,8 +44,11 @@ type AudioDraft = Omit<AudioPlan, "lines" | "voiceDirection"> & {
 export interface VoiceClip {
   shotId: string;
   file: string;
+  /** Timeline seconds (first to last spoken sound, at VOICE_RATE) */
   seconds: number;
   text: string;
+  /** Leading silence in the source file */
+  trimStartSec?: number;
 }
 
 export interface AudioResult {
@@ -75,6 +79,44 @@ export function clipSeconds(out: any, text: string): number {
   return text.split(/\s+/).length / SPOKEN_WORDS_PER_SEC + 0.3;
 }
 
+/** Time of the first spoken character (leading silence to skip), from the same timestamps. */
+export function clipStartSeconds(out: any): number {
+  const ts = out?.timestamps;
+  const chunks: any[] = Array.isArray(ts) ? ts : ts ? [ts] : [];
+  const starts: number[] = [];
+  for (const c of chunks) {
+    const chars: string[] = Array.isArray(c?.characters) ? c.characters : [];
+    const st: number[] = Array.isArray(c?.character_start_times_seconds) ? c.character_start_times_seconds.map(Number) : [];
+    st.forEach((t, i) => {
+      if (chars[i] === undefined || /\S/.test(chars[i])) starts.push(t);
+    });
+  }
+  const valid = starts.filter((n) => Number.isFinite(n) && n >= 0);
+  return valid.length ? Math.max(0, Math.min(...valid) - 0.03) : 0;
+}
+
+/** Voice plays this much faster than generated (pitch-preserving); everything is a bit quicker. */
+export const VOICE_RATE = 1.12;
+
+/** How many lines, and how much of the runtime, the voice should carry for each density. */
+const DENSITY: Record<StylePack["voice"], string> = {
+  dense: "Write 3–5 lines spread across the film so the voice carries at least half the runtime, quick and direct.",
+  medium: "Write 2–4 lines; the voice carries about a third of the runtime.",
+  light: "Write 1–2 short lines at most (a hook and/or a payoff), or none if the music should lead.",
+};
+
+/**
+ * A line attached to a shot may run on over the next shots (until the next line), so with
+ * fast cuts the word budget comes from a span of up to 3 shots / 3.5s, at the sped-up rate.
+ */
+function budgetView(shots: RenderedShot[]): RenderedShot[] {
+  return shots.map((s, i) => {
+    let span = 0;
+    for (let k = i; k < Math.min(shots.length, i + 3) && span < 3.5; k++) span += shots[k].durationSec;
+    return { ...s, durationSec: Math.round(Math.min(3.5, span) * VOICE_RATE * 100) / 100 };
+  });
+}
+
 export async function makeAudio(
   brief: Brief,
   research: Research,
@@ -82,11 +124,13 @@ export async function makeAudio(
   shots: RenderedShot[],
   endCardSec: number,
   budget: Budget,
+  style: StylePack,
   workDir: string,
   tracer: Tracer,
   fallbacks: string[],
 ): Promise<AudioResult | null> {
   if (budget === "draft") return null;
+  const view = budgetView(shots);
 
   // 1. Plan: does this film want a voice, what does it say per shot, what's the music?
   const draft = await llmJson<AudioDraft>(tracer, {
@@ -109,21 +153,24 @@ Concept (${concept.archetype}): "${concept.title}" — ${concept.logline}
 Hook: ${concept.hook}
 Concept audio notes (non-binding): music: ${concept.audio.music}; sfx: ${concept.audio.sfx ?? "none"}
 
-Shots (id, kind, seconds, on-screen copy, purpose, max VO words):
+Shots (id, kind, seconds, on-screen copy, purpose, max VO words for a line starting here — a line may run on over the next shots):
 ${shots
   .map(
-    (s) =>
-      `${s.id} | ${s.kind} | ${s.durationSec}s | ${[s.caption, ...(s.lines ?? [])].filter(Boolean).join(" / ") || "-"} | ${s.purpose} | ${wordBudget(s)}`,
+    (s, i) =>
+      `${s.id} | ${s.kind} | ${s.durationSec}s | ${[s.caption, ...(s.lines ?? [])].filter(Boolean).join(" / ") || "-"} | ${s.purpose} | ${wordBudget(view[i])}`,
   )
   .join("\n")}
 End card: ${endCardSec}s
+
+PACE: this is a fast film (cuts every ${style.shotSec[0]}–${style.shotSec[1]}s). ${DENSITY[style.voice]} Delivery is quick and energetic, never languid; no long pauses inside or between lines.
+Music: ${style.bpm[0]}–${style.bpm[1]} BPM, starting on beat one at full energy (no intro, no fade-in), driving and punchy, ending on a hard button.
 
 Decide:
 - voiceover: true when a speaker adds a specific point of view, useful tension or a payoff. Otherwise false, with takes: [].
 - voice: one of ${Object.entries(VOICES)
       .map(([k, v]) => `${k} (${v})`)
       .join("; ")}.
-- takes: when voiceover is true, write two genuinely different short scripts. Describe who is speaking and why in pointOfView and the pace and attitude in voiceDirection. Use one to four short lines across the whole film. Each line must fit its shot's max words. Read each line aloud mentally and cut whatever reads like an ad headline. Leave some shots silent and land the turn before the end card.
+- takes: when voiceover is true, write two genuinely different short scripts. Describe who is speaking and why in pointOfView and the pace and attitude in voiceDirection. Follow the PACE line-count guidance above. Each line must fit its shot's max words. Read each line aloud mentally and cut whatever reads like an ad headline. Leave some shots silent and land the turn before the end card.
 - preferredTake: zero-based index of the take with the more natural spoken rhythm and the stronger payoff. Use -1 for a music-led film. Give the reason in rationale.
 - music: prompt (genre, instruments, tempo, texture, build to a button ending), negative (what to avoid, e.g. "vocals, generic corporate ukulele"), bpm, energyCurve (one sentence).
 
@@ -133,7 +180,7 @@ Return { "voiceover": boolean, "voice": string, "takes": [{ "pointOfView": strin
   const selected = await tracer.step(
     "voice-copy-selection",
     { inputs: { preferredTake: draft.preferredTake, takes: draftTakes, shotWordBudgets: shots.map((shot) => ({ id: shot.id, words: wordBudget(shot) })) } },
-    async () => selectVoiceTake(draftTakes, draft.preferredTake, shots),
+    async () => selectVoiceTake(draftTakes, draft.preferredTake, view),
   );
   const plan: AudioPlan = {
     voiceover: selected.take !== null,
@@ -151,7 +198,7 @@ Return { "voiceover": boolean, "voice": string, "takes": [{ "pointOfView": strin
 
   // 2. Voice clips, one per line, in parallel
   const limit = pLimit(4);
-  const clips = new Map<string, { file: string; seconds: number; text: string }>();
+  const clips = new Map<string, { file: string; seconds: number; text: string; trimStartSec: number }>();
   await Promise.all(
     plan.lines.map((line) =>
       limit(async () => {
@@ -166,7 +213,10 @@ Return { "voiceover": boolean, "voice": string, "takes": [{ "pointOfView": strin
           if (!out.audio?.url) throw new Error("no audio returned");
           const file = join("audio", `vo-${line.shotId}.mp3`);
           await download(out.audio.url, join(workDir, file));
-          clips.set(line.shotId, { file, seconds: clipSeconds(out, line.text), text: line.text });
+          // Timeline length: from the first spoken sound to the last, at the sped-up rate.
+          const trimStartSec = clipStartSeconds(out);
+          const seconds = Math.round(((clipSeconds(out, line.text) - trimStartSec) / VOICE_RATE) * 100) / 100;
+          clips.set(line.shotId, { file, seconds, text: line.text, trimStartSec });
         } catch (err) {
           fallbacks.push(`vo-${line.shotId}: ${errMsg(err)}; line dropped`);
         }
@@ -174,12 +224,10 @@ Return { "voiceover": boolean, "voice": string, "takes": [{ "pointOfView": strin
     ),
   );
 
-  // 3. Fit picture to voice: a shot is at least as long as its line (+ breath).
-  const minDurations = shots.map((s) => {
-    const c = clips.get(s.id);
-    return c ? Math.round((c.seconds + 0.45) * 10) / 10 : 0.8;
-  });
-  const fitted = shots.map((s, i) => (minDurations[i] > s.durationSec ? { ...s, durationSec: minDurations[i] } : s));
+  // 3. Lines may run on over the following shots, so picture isn't stretched to fit voice here;
+  //    run.ts only extends the last shot if the final line would outlast the film.
+  const minDurations = shots.map((s) => Math.min(s.durationSec, Math.max(0.3, style.shotSec[0] * 0.8)));
+  const fitted = shots;
   // Margin so later beat-snapping (which can push cuts later by up to a beat) never runs past the music.
   const total = fitted.reduce((a, s) => a + s.durationSec, 0) + endCardSec + 2.5;
 
@@ -187,7 +235,7 @@ Return { "voiceover": boolean, "voice": string, "takes": [{ "pointOfView": strin
   let music: AudioTrack | null = null;
   try {
     const premium = budget === "premium";
-    const prompt = `${plan.music.prompt}. Around ${plan.music.bpm} BPM. ${plan.music.energyCurve}. Instrumental.`;
+    const prompt = `${plan.music.prompt}. Around ${plan.music.bpm} BPM. ${plan.music.energyCurve}. Starts immediately on beat one at full energy, no intro, no fade-in; tight and punchy. Instrumental.`;
     const out = premium
       ? await falRun<{ audio?: { url: string } }>(tracer, "music", MODELS.musicPremium, {
           prompt,
@@ -228,13 +276,13 @@ export function placeVoice(shots: RenderedShot[], clips: VoiceClip[]): AudioTrac
   for (const s of shots) {
     const c = byShot.get(s.id);
     if (c) {
-      let start = Math.max(t + 0.15, prevEnd + 0.15);
+      let start = Math.max(t + 0.05, prevEnd + 0.1);
       let jcut = false;
-      if (s.id === jcutId && order.length > 0 && t - 0.35 >= prevEnd + 0.15 && t > 0.5) {
-        start = t - 0.35;
+      if (s.id === jcutId && order.length > 0 && t - 0.3 >= prevEnd + 0.1 && t > 0.5) {
+        start = t - 0.3;
         jcut = true;
       }
-      voice.push({ file: c.file, startSec: Math.round(start * 100) / 100, durationSec: c.seconds, label: c.text, ...(jcut ? { jcut } : {}) });
+      voice.push({ file: c.file, startSec: Math.round(start * 100) / 100, durationSec: c.seconds, label: c.text, trimStartSec: c.trimStartSec, ...(jcut ? { jcut } : {}) });
       prevEnd = start + c.seconds;
     }
     t += s.durationSec;

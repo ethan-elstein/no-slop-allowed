@@ -32,6 +32,8 @@ const defaults: CompositionProps = {
   voice: [],
   beat: null,
   revealSec: null,
+  style: null,
+  voiceRate: 1,
 };
 
 export const Root: React.FC = () => (

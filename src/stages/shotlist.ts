@@ -3,12 +3,13 @@ import { ANTI_SLOP } from "../antislop.js";
 import { llmJson } from "../llm.js";
 import { researchBrief } from "./research.js";
 import { SHOT_KINDS, type Bg, type Motion, type ShotList } from "../types.js";
+import { styleBrief, type StylePack } from "../style.js";
 
 const MOTIONS: Motion[] = ["push-in", "pull-out", "pan-left", "pan-right", "rise", "static"];
 const BGS: Bg[] = ["brand", "accent", "light", "dark"];
 
 /** Max generated (paid) shots per budget. Draft renders them as free placeholders. */
-export const GEN_CAP: Record<Budget, number> = { draft: 4, fast: 3, standard: 4, premium: 6 };
+export const GEN_CAP: Record<Budget, number> = { draft: 8, fast: 5, standard: 7, premium: 9 };
 
 const SCENE_GUIDE = `Scene kinds (only "gen" costs money; the rest are drawn in code and are free). Each has a built-in visible action:
 - "gen": an AI-generated photographic frame. Set "imagePrompt" (photographic, specific, no text in frame; describe a product action or a state mid-change, not a static beauty shot) and optionally "refIndexes" (references to keep the product accurate). The first gen shot may be animated with subtle image-to-video, so make its first frame readable on its own. On the "reveal" shot, a gen frame wipes to the real product photo halfway through.
@@ -25,10 +26,14 @@ export async function makeShotList(
   research: Research,
   concept: Concept,
   budget: Budget,
+  style: StylePack,
   tracer: Tracer,
 ): Promise<ShotList> {
-  const endCardSec = 2;
-  const target = Math.max(8, concept.durationSec - endCardSec);
+  const endCardSec = 1.5;
+  // Pace: films run 12–18s, cut at the style pack's shot length.
+  const target = Math.min(16, Math.max(10, concept.durationSec - endCardSec));
+  const meanShot = (style.shotSec[0] + style.shotSec[1]) / 2;
+  const shotCount = Math.round(Math.min(18, Math.max(7, target / meanShot)));
   const refs = research.references ?? [];
   const genCap = GEN_CAP[budget];
 
@@ -53,7 +58,9 @@ Aspect ratio: ${concept.aspectRatio}
 
 ${SCENE_GUIDE}
 
-Write 5-9 shots whose durations sum to ${target} seconds (each 1-4s; faster cuts for energy), then a ${endCardSec}s typographic end card.
+${styleBrief(style)}
+
+PACE: this must feel fast. Write about ${shotCount} shots whose durations sum to ${target} seconds (each ${style.shotSec[0]}–${style.shotSec[1]}s), then a ${endCardSec}s end card. No shot lingers; every cut brings new information. Stay inside the style pack's scene limits — they are what make this film look different from the others.
 - At most ${genCap} "gen" shots. ${refs.some((r) => r.onScreen) ? "Use the real on-screen reference images where they fit." : "There are no on-screen reference images, so lean on type/stat/ui scenes and gen."}
 - Shot 1 delivers the hook. Never open on a logo or a title card.
 - Overlay captions must not cover the picture. On image scenes (gen, photo, grid, ui) use a caption on at most one in three shots, max 4 words, and never "center": put it "top" or "bottom", wherever the frame is empty, so the product and subject stay fully visible. Never repeat what the image already says.
@@ -73,9 +80,26 @@ Return:
 }`,
   });
 
+  // Style-pack quotas: drop shots of a kind over its limit (never shot 1). This is what
+  // stops every film turning into type cards and counting stats.
+  const used: Partial<Record<string, number>> = {};
+  const dropped: string[] = [];
+  list.shots = (list.shots ?? []).filter((s, i) => {
+    const max = style.quotas[s.kind as keyof StylePack["quotas"]];
+    used[s.kind] = (used[s.kind] ?? 0) + 1;
+    if (i > 0 && max !== undefined && used[s.kind]! > max) {
+      dropped.push(`${s.kind}: ${s.purpose}`);
+      return false;
+    }
+    return true;
+  });
+  if (dropped.length) list.dropped = dropped;
+  // Typography comes from the style pack, not the model.
+  list.type = { family: "grotesk", case: style.case, weight: 800 };
+
   // Normalise so downstream never trips over a slightly-off response.
   let gens = 0;
-  list.shots = list.shots.slice(0, 10).map((s, i) => {
+  list.shots = list.shots.slice(0, 18).map((s, i) => {
     let kind = SHOT_KINDS.includes(s.kind) ? s.kind : "type";
     const validRefs = (s.refIndexes ?? []).filter((n) => Number.isInteger(n) && refs[n]);
     if (kind === "gen" && ++gens > genCap) kind = validRefs.length ? "photo" : "type";
@@ -88,7 +112,7 @@ Return:
       id: `s${i + 1}`,
       kind,
       refIndexes: validRefs,
-      durationSec: Math.min(5, Math.max(0.8, Number(s.durationSec) || 2.5)),
+      durationSec: Math.min(style.shotSec[1] * 1.4, Math.max(style.shotSec[0], Number(s.durationSec) || meanShot)),
       motion: MOTIONS.includes(s.motion) ? s.motion : "push-in",
       background: BGS.includes(s.background) ? s.background : "brand",
       caption: s.caption ? String(s.caption).trim() : null,
@@ -120,11 +144,14 @@ Return:
     if (!s.ui) continue;
     if (s.ui.action) s.ui.action = s.ui.action.split(/\s+/).slice(0, 2).join(" ");
     if (s.ui.result) s.ui.result = s.ui.result.split(/\s+/).slice(0, 12).join(" ");
-    s.ui.items = (s.ui.items ?? []).slice(0, 5);
+    s.ui.items = (s.ui.items ?? []).slice(0, 3);
   }
 
+  // Fit to the target, but never stretch a shot past the pack's range: a film
+  // that comes out shorter than planned is better than one that drags.
   const sum = list.shots.reduce((a, s) => a + s.durationSec, 0);
   const k = target / sum;
-  list.shots.forEach((s) => (s.durationSec = Math.round(s.durationSec * k * 10) / 10));
+  const cap = style.shotSec[1] * 1.4;
+  list.shots.forEach((s) => (s.durationSec = Math.round(Math.min(s.durationSec * k, Math.max(cap, s.durationSec)) * 20) / 20));
   return list;
 }
