@@ -13,10 +13,17 @@ export const MODELS = {
     premium: "blackforestlabs/flux-3/text-to-image",
     /** $0.048/image, with references */
     premiumRef: "blackforestlabs/flux-3/edit-image",
+    /** $0.08/image — only used in the blind opening-frame comparison */
+    nano: "fal-ai/nano-banana-2",
+    nanoRef: "fal-ai/nano-banana-2/edit",
   },
 
-  // Phase 2 (not wired yet)
-  imageToVideoCheap: "minimax/h3-max-turbo/image-to-video", // $0.019/s
+  /** Blind judge for the opening frame, via fal's openrouter/router/vision ($0.01 + tokens) */
+  judge: process.env.OPENING_JUDGE_MODEL || "anthropic/claude-opus-5.5",
+
+  /** Motion pass on the opening frame: $0.019/s × 5s */
+  imageToVideoCheap: "minimax/h3-max-turbo/image-to-video",
+  // Not wired yet
   imageToVideo: "kling/v4/flash/image-to-video", // $0.094/s
   tts: "fal-ai/elevenlabs/tts/eleven-v3", // $0.10 / 1k chars
   music: "elevenlabs/music/v2.5", // $0.60 / min

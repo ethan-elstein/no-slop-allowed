@@ -43,7 +43,12 @@ export async function falRun<T = any>(
     { model: endpoint, inputs: input, prompt: typeof input.prompt === "string" ? input.prompt : null, meta },
     async (rec) => {
       const result = await withRetry(
-        () => withTimeout(fal.subscribe(endpoint, { input, logs: false }), timeoutMs, `${endpoint}`),
+        () =>
+          withTimeout(fal.subscribe(endpoint, { input, logs: false }), timeoutMs, `${endpoint}`).catch((e: any) => {
+            // Surface fal's validation detail (e.g. which input failed) instead of a bare status text.
+            const detail = e?.body?.detail ? JSON.stringify(e.body.detail).slice(0, 500) : "";
+            throw new Error(`${e?.message ?? e}${detail ? `: ${detail}` : ""}`);
+          }),
         { tries, label: name },
       );
       const usd = recordFal(name, endpoint, input, result.data);

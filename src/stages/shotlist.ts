@@ -58,6 +58,7 @@ Write 5-9 shots whose durations sum to ${target} seconds (each 1-4s; faster cuts
 - Shot 1 delivers the hook. Never open on a logo or a title card.
 - Captions are optional, max 6 words, and never repeat what the image or scene already says.
 - refIndexes must be valid indexes into the reference list above.
+- Vary "background" across shots for rhythm (use at least two different roles), and don't repeat the same scene kind more than twice in a row.
 
 Return:
 {

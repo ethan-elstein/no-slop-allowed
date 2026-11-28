@@ -39,6 +39,16 @@ export async function download(url: string, dest: string, timeoutMs = 60_000): P
   return dest;
 }
 
+/** Real image type from magic bytes (file extensions on the web lie). Null if not jpeg/png/gif/webp. */
+export function sniffImage(buf: Buffer): "image/jpeg" | "image/png" | "image/gif" | "image/webp" | null {
+  if (buf.length < 12) return null;
+  if (buf[0] === 0xff && buf[1] === 0xd8) return "image/jpeg";
+  if (buf[0] === 0x89 && buf.toString("ascii", 1, 4) === "PNG") return "image/png";
+  if (buf.toString("ascii", 0, 3) === "GIF") return "image/gif";
+  if (buf.toString("ascii", 0, 4) === "RIFF" && buf.toString("ascii", 8, 12) === "WEBP") return "image/webp";
+  return null;
+}
+
 export function errMsg(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }

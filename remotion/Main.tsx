@@ -196,7 +196,8 @@ const TypeScene: React.FC<{ shot: RenderedShot; p: CompositionProps; bg: string 
   return (
     <AbsoluteFill style={{ justifyContent: "center", padding: width * 0.07 }}>
       {lines.map((l, i) => {
-        const s = spring({ frame: frame - i * 5, fps, config: { damping: 18, mass: 0.5 } });
+        // +4 so the first line is already partly in on frame 0 (no blank first frame on a hard cut)
+        const s = spring({ frame: frame + 4 - i * 5, fps, config: { damping: 18, mass: 0.5 } });
         return (
           <div
             key={i}
@@ -261,6 +262,7 @@ const UiScene: React.FC<{ shot: RenderedShot; p: CompositionProps; frames: numbe
           background: "#ffffff",
           borderRadius: width * 0.03,
           boxShadow: "0 30px 80px rgba(0,0,0,0.35)",
+          border: luminance(bg) > 0.7 ? `${Math.max(2, width * 0.002)}px solid rgba(0,0,0,0.14)` : "none",
           overflow: "hidden",
           transform: `translateY(${(1 - cardIn) * 10}%) scale(${0.96 + 0.04 * cardIn})`,
           opacity: cardIn,

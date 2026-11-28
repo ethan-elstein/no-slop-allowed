@@ -9,6 +9,7 @@ import type { ArchetypeId, Budget } from "./contracts.js";
 import { research } from "./stages/research.js";
 import { makeShotList } from "./stages/shotlist.js";
 import { makeAssets } from "./stages/assets.js";
+import { makeMotion } from "./stages/motion.js";
 import { ledger, loadFalPrices } from "./cost.js";
 import { MODELS } from "./models.js";
 import { renderVideo } from "./stages/render.js";
@@ -65,7 +66,10 @@ async function main() {
   try {
     log(`brief: ${brief.name} (seed ${seed}, budget ${budget}) → ${workDir}`);
 
-    const pricesLoaded = budget === "draft" ? Promise.resolve() : loadFalPrices(Object.values(MODELS.image));
+    const pricesLoaded =
+      budget === "draft"
+        ? Promise.resolve()
+        : loadFalPrices([...Object.values(MODELS.image), "openrouter/router/vision", MODELS.imageToVideoCheap]);
     const res = await research(brief, outDir, tracer, { fresh: values["fresh-research"] });
     tracer.note("research", res);
     log(
@@ -91,9 +95,21 @@ async function main() {
     log(`shot list: ${list.shots.map((s) => s.kind).join(" ")}`);
 
     await pricesLoaded;
-    const shots = await makeAssets(list, concept, res, budget, workDir, tracer, fallbacks);
-    const generated = shots.filter((s) => s.kind === "gen" && !s.placeholder && s.imageFile).length;
-    log(`assets: ${generated} generated, ${shots.filter((s) => s.placeholder).length} placeholders`);
+    const assets = await makeAssets(list, concept, res, budget, seed, workDir, tracer, fallbacks);
+    const generated = assets.shots.filter((s) => s.kind === "gen" && !s.placeholder && s.imageFile).length;
+    log(`assets: ${generated} generated, ${assets.shots.filter((s) => s.placeholder).length} placeholders`);
+    if (assets.opening) {
+      tracer.note("opening_comparison", assets.opening);
+      const o = assets.opening;
+      log(
+        `opening A/B: winner ${o.winner.label} = ${o.winner.model} (A ${JSON.stringify(o.scores.A ?? {})}, B ${JSON.stringify(o.scores.B ?? {})}) — ${o.winner.reason}`,
+      );
+    }
+
+    const shots = await makeMotion(assets.shots, assets.frameUrls, budget, workDir, tracer, fallbacks);
+    const clips = shots.filter((s) => s.videoFile).map((s) => s.id);
+    tracer.note("motion", { animated: clips, from_opening_winner: assets.opening?.winner ?? null });
+    if (clips.length) log(`motion: animated ${clips.join(", ")}`);
 
     const [width, height] = DIMENSIONS[concept.aspectRatio];
     const props: CompositionProps = {

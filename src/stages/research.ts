@@ -1,10 +1,10 @@
-import { copyFile, mkdir, readFile, stat, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, readFile, rename, stat, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import pLimit from "p-limit";
 import type { Brief, ReferenceImage, Research, Tracer } from "../contracts.js";
 import { llmJson, llmWebJson } from "../llm.js";
-import { download, errMsg, withTimeout } from "../util.js";
+import { download, errMsg, sniffImage, withTimeout } from "../util.js";
 
 /**
  * Research is per brand, not per run: it's cached in outputs/<slug>/research/
@@ -175,7 +175,7 @@ Research this brand and product, then return:
   "facts": string[],            // 8-14 concrete, verified facts usable on screen (specs, numbers, origin, how it's made/used)
   "visualDetails": string[],    // 6-12 physical/visual specifics a camera could show: materials, shapes, colours, UI elements, packaging
   "brandVoice": string[],       // 3-6 short lines in the brand's own voice, quoted where possible
-  "palette": string[],          // 2-5 brand hex colours, most characteristic first (from brand guidelines, packaging or the product itself)
+  "palette": string[],          // 3-5 brand hex colours, most characteristic first (from brand guidelines, packaging, the product or the logo). Include the brand's signature non-neutral accent colour; don't return only black and white unless the brand truly has no colour
   "audience": string,           // who actually buys/uses it, one sentence
   "brandStyle": string,         // how their own marketing looks and sounds: typography, recurring visual codes, pacing, tone (3-5 sentences)
   "overusedTropes": string[],   // 3-6 things their ads and the category always do (to avoid repeating)
@@ -219,12 +219,16 @@ Research this brand and product, then return:
     await Promise.all(
       candidates.slice(0, 28).map((c, i) =>
         dl(async () => {
-          const ext = c.url.match(/\.(png|webp)(\?|$)/i)?.[1]?.toLowerCase() ?? "jpg";
-          const dest = join(dir, "candidates", `c${i}.${ext}`);
+          const tmp = join(dir, "candidates", `c${i}.download`);
           try {
-            await download(c.url, dest, 20_000);
-            const { size } = await stat(dest);
+            await download(c.url, tmp, 20_000);
+            const { size } = await stat(tmp);
             if (size < 12_000 || size > 4_500_000) return null; // icons/tracking pixels, or too big for vision
+            // Name by real content type; drop svg/avif/html error pages.
+            const type = sniffImage(await readFile(tmp));
+            if (!type) return null;
+            const dest = join(dir, "candidates", `c${i}.${type === "image/jpeg" ? "jpg" : type.slice(6)}`);
+            await rename(tmp, dest);
             return { ...c, path: dest };
           } catch {
             return null;

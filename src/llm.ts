@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 import type { Tracer } from "./contracts.js";
 import { recordClaude } from "./cost.js";
 import { MODELS } from "./models.js";
+import { sniffImage } from "./util.js";
 
 let client: Anthropic | null = null;
 function anthropic() {
@@ -26,15 +27,10 @@ export interface JsonCallOpts {
 }
 
 async function imageBlock(p: string): Promise<Anthropic.Beta.BetaImageBlockParam> {
-  const data = (await readFile(p)).toString("base64");
-  const media_type = p.endsWith(".png")
-    ? "image/png"
-    : p.endsWith(".webp")
-      ? "image/webp"
-      : p.endsWith(".gif")
-        ? "image/gif"
-        : "image/jpeg";
-  return { type: "image", source: { type: "base64", media_type, data } };
+  const buf = await readFile(p);
+  const media_type = sniffImage(buf);
+  if (!media_type) throw new Error(`${p} is not a jpeg/png/gif/webp image`);
+  return { type: "image", source: { type: "base64", media_type, data: buf.toString("base64") } };
 }
 
 function textOf(content: Anthropic.Beta.BetaContentBlock[]): string {
