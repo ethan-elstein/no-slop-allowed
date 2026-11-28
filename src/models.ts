@@ -32,6 +32,6 @@ export const MODELS = {
   /** Music bed on premium, $0.60 / min */
   musicPremium: "elevenlabs/music/v2.5",
 
-  // Not wired yet
-  imageToVideo: "kling/v4/flash/image-to-video", // $0.094/s
+  /** Premium motion on key shots and one-take films: Kling v4, $0.157/s (3s clips ≈ $0.47) */
+  imageToVideo: "kling/v4/image-to-video",
 } as const;

@@ -222,13 +222,23 @@ export async function makeAssets(
             return { ...base, imageFile: shown.length ? await relRef(shown[0]) : null };
           case "grid":
             return { ...base, imageFiles: await Promise.all(shown.slice(0, 9).map(relRef)) };
+          case "overlay": {
+            // Words over a picture: a real on-screen ref if given, else a generated frame.
+            const onScreen = shown.filter((i) => refs[i].onScreen);
+            if (onScreen.length) return { ...base, imageFile: await relRef(onScreen[0]) };
+            break;
+          }
           case "gen":
+            // one-take segments share the take's clip (made in the motion pass); no frame of their own
+            if (shot.continues) return budget === "draft" ? { ...base, placeholder: true } : base;
             break;
           default:
             return base;
         }
 
         if (budget === "draft") {
+          // Overlays keep their words in draft (over a greyed ref, or as type); gen shots become animatic cards.
+          if (shot.kind === "overlay") return { ...base, imageFile: shown.length ? await relRef(shown[0]) : null };
           return { ...base, placeholder: true, imageFile: shown.length ? await relRef(shown[0]) : null };
         }
         try {
@@ -250,17 +260,21 @@ export async function makeAssets(
         } catch (err) {
           fallbacks.push(`gen-${shot.id}: ${errMsg(err)}; fell back to ${shown.length ? "reference photo" : "type scene"}`);
           return shown.length
-            ? { ...base, kind: "photo", imageFile: await relRef(shown[0]) }
+            ? { ...base, kind: shot.kind === "overlay" ? "overlay" : "photo", imageFile: await relRef(shown[0]) }
             : { ...base, kind: "type", lines: base.lines ?? [shot.caption ?? concept.title] };
         }
       }),
     ),
   );
+  // one-take segments fall back to the take's opening frame (camera move) until motion replaces them
+  for (let i = 1; i < shots.length; i++) {
+    if (shots[i].continues && !shots[i].imageFile) shots[i] = { ...shots[i], imageFile: shots[i - 1].imageFile, placeholder: shots[i - 1].placeholder, motion: "push-in" };
+  }
   // A generated reveal wipes to the real product halfway through, so the payoff is the actual thing.
   const anchorIdx = refs.findIndex((r) => r.onScreen && (r.kind === "product" || r.kind === "packaging" || r.kind === "ui"));
   if (anchorIdx >= 0) {
     for (const s of shots) {
-      if (s.beat === "reveal" && s.kind === "gen" && !s.videoFile) s.anchorFile = await relRef(anchorIdx);
+      if (s.beat === "reveal" && s.kind === "gen" && !s.videoFile && !s.continues && !shots.some((x) => x.continues)) s.anchorFile = await relRef(anchorIdx);
     }
   }
   return { shots, frameUrls, opening };

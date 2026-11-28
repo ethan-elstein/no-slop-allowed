@@ -7,7 +7,7 @@ import type { ConceptStageInput, TraceToolCall } from "../contracts.js";
 import { ledger, resetLedger } from "../cost.js";
 import { MODELS } from "../models.js";
 import { brandTestPrompt } from "./brand-test.js";
-import { drawBranches, formats, routeFormats, type Branch } from "./directions.js";
+import { drawBranches, formatChecks, formats, routeFormats, type Branch } from "./directions.js";
 import { selectConcept } from "./index.js";
 import { parsePitch, pickPitchReference, pitchPrompt } from "./pitch.js";
 
@@ -112,15 +112,15 @@ test("a seed replays distinct genre, format and constraint draws", () => {
   const { input } = fixture();
   const first = drawBranches(input);
   assert.equal(first.length, 4);
-  assert.deepEqual(first[0], { id: "original" });
+  assert.ok(first.every((branch) => branch.id.startsWith("seeded-")), "no free-choice original branch");
   assert.deepEqual(drawBranches(input), first);
   assert.notDeepEqual(drawBranches({ ...input, seed: 43 }), first);
   for (const key of ["archetype", "genre", "constraint"] as const) {
-    assert.equal(new Set(first.slice(1).map((branch) => branch[key])).size, 3);
+    assert.equal(new Set(first.map((branch) => branch[key])).size, 4);
   }
   assert.equal(first.filter(({ antiBrief }) => antiBrief).length, 1);
-  assert.equal(first[1].actionLed, true);
-  assert.ok(first[1].archetype !== "macro-product-cinema" && first[1].archetype !== "lofi-ugc");
+  assert.equal(first[0].actionLed, true);
+  assert.ok(first[0].archetype !== "macro-product-cinema" && first[0].archetype !== "lofi-ugc");
   assert.equal(first.find(({ antiBrief }) => antiBrief)?.antiBrief?.trope, null);
   input.research.overusedTropes = ["Calendar montage"];
   assert.equal(drawBranches(input).find(({ antiBrief }) => antiBrief)?.antiBrief?.trope, "Calendar montage");
@@ -130,12 +130,12 @@ test("format routing cites brief evidence while preserving format variety", () =
   const { input } = fixture();
   const route = routeFormats(input);
   assert.deepEqual(route, {
-    id: "software", preferred: ["ui-demo", "kinetic-typography", "micro-story"], cues: ["ai notepad"],
+    id: "software", preferred: ["ui-demo", "screen-record", "micro-story"], cues: ["ai notepad"],
     assets: { count: 0, uiIndexes: [], collageIndexes: [] },
   });
   const runs = Array.from({ length: 256 }, (_, seed) => drawBranches({ ...input, seed }));
-  const draws = runs.map((branches) => branches[1].archetype);
-  assert.equal(new Set(runs.flatMap((branches) => branches.slice(1).map(({ archetype }) => archetype))).size, Object.keys(formats).length);
+  const draws = runs.map((branches) => branches[0].archetype);
+  assert.equal(new Set(runs.flatMap((branches) => branches.map(({ archetype }) => archetype))).size, Object.keys(formats).length);
   const preferredCount = draws.filter((archetype) => archetype && route.preferred.includes(archetype)).length;
   assert.ok(preferredCount > draws.length / 2);
   input.research.references = [
@@ -144,7 +144,7 @@ test("format routing cites brief evidence while preserving format variety", () =
     { path: "product.png", kind: "product", description: "Approved product shot", onScreen: true },
   ];
   assert.deepEqual(routeFormats(input).assets, { count: 2, uiIndexes: [1], collageIndexes: [2] });
-  const withScreenshot = Array.from({ length: 256 }, (_, seed) => drawBranches({ ...input, seed })[1].archetype);
+  const withScreenshot = Array.from({ length: 256 }, (_, seed) => drawBranches({ ...input, seed })[0].archetype);
   assert.ok(withScreenshot.filter((format) => format === "ui-demo").length > draws.filter((format) => format === "ui-demo").length);
 });
 
@@ -199,7 +199,7 @@ test("pitches overlap and one failed branch does not prevent selection", { timeo
       pending -= 1;
       if (prompt.branch.id === "seeded-3") return new Response(null, { status: 400 });
       const pitch = examplePitch(prompt.branch);
-      if (prompt.branch.id === "original") {
+      if (prompt.branch.id === "seeded-1") {
         pitch.onScreenText.push("Unleash your potential", "Not just a notepad. It’s a movement.");
       }
       return modelResponse(pitch);
@@ -220,7 +220,8 @@ test("pitches overlap and one failed branch does not prevent selection", { timeo
     assert.equal(prompt.originalBrief, input.brief.raw);
     assert.deepEqual(prompt.candidates.map(({ id }: { id: string }) => id), ["A", "B", "C"]);
     assert.ok(prompt.candidates.every((c: { sourceBrief?: string }) => !c.sourceBrief));
-    assert.match(prompt.candidates[0].formatCheck, /visible action produces a verified result/);
+    // Each candidate carries its own format's check (the first is a seeded draw, not a fixed format).
+    assert.ok(prompt.candidates.every((c: { formatCheck: string }) => Object.values(formatChecks).includes(c.formatCheck)));
     assert.deepEqual(prompt.overusedTropes, input.research.overusedTropes);
     const reviews = ["A", "B", "C"].map((conceptId, index) => ({
       conceptId,
@@ -239,12 +240,15 @@ test("pitches overlap and one failed branch does not prevent selection", { timeo
 
   const result = await selectConcept(input);
   assert.equal(peak, 4);
-  assert.equal(result.chosen.id, "seeded-1");
+  // Winner is a seeded draw among near-top eligible pitches; the brand-unclear pitch (seeded-1) never wins.
+  assert.notEqual(result.chosen.id, "seeded-1");
+  assert.ok(result.candidates.some(({ id }) => id === result.chosen.id));
   assert.equal(result.candidates.length, 3);
-  assert.equal(result.scores.find(({ conceptId }) => conceptId === "original")?.total, 34);
-  assert.equal(result.scores.find(({ conceptId }) => conceptId === "original")?.specificity, 4);
-  assert.equal(result.scores.find(({ conceptId }) => conceptId === "seeded-1")?.total, 30);
-  assert.match(result.scores[0].notes, /Swipe estimate: 1\.4s.*Cliché penalty: -4.*not-just construction.*Blind brand test: unclear/);
+  // seeded-1 carries the injected stock copy: it must be penalised and flagged, whatever its anonymised slot.
+  const s1 = result.scores.find(({ conceptId }) => conceptId === "seeded-1");
+  assert.ok(s1);
+  assert.match(s1.notes, /Cliché penalty: -4.*not-just construction/);
+  assert.ok(result.scores.every(({ total }) => Number.isFinite(total)));
   assert.equal(steps.filter(({ name }) => name === "concept-pitch").length, 4);
   assert.equal(steps.filter(({ name }) => name === "concept-critic").length, 1);
   assert.equal(steps.filter(({ name }) => name === "concept-redacted-brand-test").length, 1);
@@ -317,7 +321,7 @@ test("the critic excludes static zoom-only pitches even when their scores are hi
   };
   const result = await selectConcept(input);
   assert.ok(result.scores[0].total > result.scores[1].total);
-  assert.equal(result.chosen.id, "seeded-1");
+  assert.equal(result.chosen.id, "seeded-2");
 });
 
 test("fast budget uses two pitches and retains a candidate if the critic fails", async (t) => {

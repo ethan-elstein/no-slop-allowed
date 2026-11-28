@@ -9,7 +9,7 @@ const MOTIONS: Motion[] = ["push-in", "pull-out", "pan-left", "pan-right", "rise
 const BGS: Bg[] = ["brand", "accent", "light", "dark"];
 
 /** Max generated (paid) shots per budget. Draft renders them as free placeholders. */
-export const GEN_CAP: Record<Budget, number> = { draft: 8, fast: 5, standard: 7, premium: 9 };
+export const GEN_CAP: Record<Budget, number> = { draft: 12, fast: 7, standard: 10, premium: 14 };
 
 const SCENE_GUIDE = `Scene kinds (only "gen" costs money; the rest are drawn in code and are free). Each has a built-in visible action:
 - "gen": an AI-generated photographic frame. Set "imagePrompt" (photographic, specific, no text in frame; describe a product action or a state mid-change, not a static beauty shot) and optionally "refIndexes" (references to keep the product accurate). The first gen shot may be animated with subtle image-to-video, so make its first frame readable on its own. On the "reveal" shot, a gen frame wipes to the real product photo halfway through.
@@ -19,6 +19,7 @@ const SCENE_GUIDE = `Scene kinds (only "gen" costs money; the rest are drawn in 
 - "ui": a mocked app window: items type in, then a cursor clicks a button and the result appears. Set "ui": { "style": "notes"|"chat"|"transcript"|"window", "title": string, "items": string[] (2-5 short lines), "action": string (button label, 1-2 words), "result": string (the visible outcome, max 10 words) }. Ideal for software; also receipts, bookings, messages.
 - "grid": a rhythmic collage: paper-edged cutouts of real reference images slam in one per beat, then reshuffle. Set "refIndexes" (2-6).
 - "split": half real image, half kinetic type. Set "refIndexes": [i] and "lines".
+- "overlay": big kinetic words over a full-bleed image — a generated one ("imagePrompt", leave empty space for the words) or a real one ("refIndexes": [i], on-screen). Set "lines". PREFER this to "type" whenever words are needed: words over pictures, not over flat colour.
 Every scene also has "background": "brand"|"accent"|"light"|"dark" (palette roles) and "motion" (a small supporting camera move; never the point of the shot).`;
 
 export async function makeShotList(
@@ -64,7 +65,7 @@ PACE: this must feel fast. Write about ${shotCount} shots whose durations sum to
 - At most ${genCap} "gen" shots. ${refs.some((r) => r.onScreen) ? "Use the real on-screen reference images where they fit." : "There are no on-screen reference images, so lean on type/stat/ui scenes and gen."}
 - Shot 1 delivers the hook. Never open on a logo or a title card.
 - Overlay captions must not cover the picture. On image scenes (gen, photo, grid, ui) use a caption on at most one in three shots, max 4 words, and never "center": put it "top" or "bottom", wherever the frame is empty, so the product and subject stay fully visible. Never repeat what the image already says.
-- Any beat that needs more words goes in a "type", "stat" or "split" scene instead of on top of an image.
+- Any beat that needs more words goes in an "overlay" (words over a picture) — not a flat "type" card, unless the style pack is type-led. Text on flat colour should be under 15% of the runtime (35% for kinetic-typography).
 - When a "gen" shot carries a caption, its imagePrompt must leave clean negative space there (e.g. "subject in the lower two-thirds, plain empty upper third" for a top caption).
 - refIndexes must be valid indexes into the reference list above.
 - Vary "background" across shots for rhythm (use at least two different roles), and don't repeat the same scene kind more than twice in a row.
@@ -73,7 +74,7 @@ PACE: this must feel fast. Write about ${shotCount} shots whose durations sum to
 
 Return:
 {
-  "shots": [{ "id": "s1", "kind": ${SHOT_KINDS.map((k) => `"${k}"`).join("|")}, "durationSec": number, "purpose": string, "beat": "hook"|"reveal"|"payoff"|null, "motion": ${MOTIONS.map((m) => `"${m}"`).join("|")}, "background": "brand"|"accent"|"light"|"dark", "caption": string|null, "captionPosition": "top"|"center"|"bottom", ...kind-specific fields }],
+  "shots": [{ "id": "s1", "kind": ${SHOT_KINDS.map((k) => `"${k}"`).join("|")}, "durationSec": number, "purpose": string, "beat": "hook"|"reveal"|"payoff"|null, "motion": ${MOTIONS.map((m) => `"${m}"`).join("|")}, "background": "brand"|"accent"|"light"|"dark", "caption": string|null, "captionPosition": "top"|"center"|"bottom", "continues": boolean (one-take only), ...kind-specific fields }],
   "endCard": { "headline": string, "sub": string|null },
   "type": { "family": "grotesk"|"serif"|"mono"|"condensed", "case": "upper"|"lower"|"sentence", "weight": 400|600|800 },
   "styleSuffix": string   // 15-30 words of shared look (lens, light, grade, texture) appended to every gen prompt
@@ -97,16 +98,30 @@ Return:
   // Typography comes from the style pack, not the model.
   list.type = { family: "grotesk", case: style.case, weight: 800 };
 
+  // One-take format: shot 1 is the take's opening frame, every later shot continues the same move.
+  if (style.archetype === "one-take" && list.shots.length) {
+    list.shots = list.shots.slice(0, 5).map((s, i) => ({ ...s, kind: "gen", continues: i > 0, ...(i > 0 ? { imagePrompt: undefined } : {}) }));
+    if (!list.shots[0].imagePrompt) list.shots[0].imagePrompt = list.shots[0].purpose;
+  }
+  // Screen-record format: UI fills the frame like a capture of the real app.
+  if (style.archetype === "screen-record") {
+    for (const s of list.shots) if (s.kind === "ui" && s.ui) s.ui.style = "screen";
+  }
+
   // Normalise so downstream never trips over a slightly-off response.
   let gens = 0;
   list.shots = list.shots.slice(0, 18).map((s, i) => {
     let kind = SHOT_KINDS.includes(s.kind) ? s.kind : "type";
     const validRefs = (s.refIndexes ?? []).filter((n) => Number.isInteger(n) && refs[n]);
-    if (kind === "gen" && ++gens > genCap) kind = validRefs.length ? "photo" : "type";
+    if (kind === "gen" && !s.continues && ++gens > genCap) kind = validRefs.length ? "photo" : "type";
     if ((kind === "photo" || kind === "split") && !validRefs.some((n) => refs[n].onScreen)) {
       kind = kind === "split" ? "type" : s.imagePrompt ? "gen" : "type";
     }
     if (kind === "grid" && validRefs.length < 2) kind = "type";
+    // overlay needs a picture: an on-screen ref or a generated image (counts against the gen cap)
+    if (kind === "overlay" && !validRefs.some((n) => refs[n].onScreen)) {
+      if (!s.imagePrompt || ++gens > genCap) kind = "type";
+    }
     return {
       ...s,
       id: `s${i + 1}`,

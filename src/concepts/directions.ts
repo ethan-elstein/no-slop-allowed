@@ -11,6 +11,8 @@ export const formats: Record<ArchetypeId, string> = {
   "lofi-ugc": "Use a plausible phone or fixed camera. Leave in one unforced correction, pause or imperfect arrangement that belongs to the situation.",
   "stop-motion-collage": "Use hard cuts between object positions to give stills a stepped rhythm. Use vetted photos for a grid or collage if available, or use one tactile material across generated stills.",
   "music-video": "Repeat an image or gesture to establish a visual beat. On a later beat change one detail to reveal how the product works, even on mute.",
+  "one-take": "One continuous camera move with no cuts: a single generated shot that travels through a specific place and discovers the product doing something real. Words are a few subtitles at most.",
+  "screen-record": "A screen-recording feel: the actual interface fills the frame, a cursor moves with intent, the view zooms into the moment that matters and a result appears. No device mock-up, no slogan cards.",
 };
 
 export const formatChecks: Record<ArchetypeId, string> = {
@@ -22,15 +24,17 @@ export const formatChecks: Record<ArchetypeId, string> = {
   "lofi-ugc": "Challenge any camera angle a real observer could not capture and any opening with no distinct action.",
   "stop-motion-collage": "Check whether one physical material ties the beats together and the action could be constructed from stills.",
   "music-video": "Identify the visual rhythm and how the cut conveys the payoff while played on mute.",
+  "one-take": "Name the opening frame, the camera path and what it discovers at the end; check it works as one unbroken move.",
+  "screen-record": "Check that each zoom lands on a visible action and its result, and the interface is plausible for this product.",
 };
 
 const profiles: { id: string; cues: RegExp; preferred: ArchetypeId[] }[] = [
   { id: "software", cues: /\b(?:software|saas|desktop app|ai notepad|transcrib\w*|dashboard|automation)\b/gi,
-    preferred: ["ui-demo", "kinetic-typography", "micro-story"] },
+    preferred: ["ui-demo", "screen-record", "micro-story"] },
   { id: "physical-product", cues: /\b(?:hardware|sampler|pressure-sensitive pads|built-in microphone|chassis|segmented display|sneaker|footwear|headphones)\b/gi,
-    preferred: ["macro-product-cinema", "stop-motion-collage", "music-video"] },
+    preferred: ["macro-product-cinema", "one-take", "stop-motion-collage", "music-video"] },
   { id: "consumer-brand", cues: /\b(?:sportswear|apparel|athlete-led|oat milk|cold brew|coffee|beverages?|plant-based drinks)\b/gi,
-    preferred: ["lofi-ugc", "stop-motion-collage", "micro-story"] },
+    preferred: ["lofi-ugc", "one-take", "stop-motion-collage", "micro-story"] },
 ];
 
 export function onScreenAssets(input: ConceptStageInput) {
@@ -103,8 +107,10 @@ export function drawBranches(input: ConceptStageInput, route = routeFormats(inpu
     .readUInt32BE(0);
   const next = rng(branchSeed);
 
-  const branches: Branch[] = [{ id: "original" }];
-  const count = input.budget === "draft" || input.budget === "fast" ? 1 : 3;
+  // No free-choice "original" branch: it won on safety and kept reinventing the obvious idea.
+  // Every pitch is a seeded rework of the brief (format + genre device + constraint).
+  const branches: Branch[] = [];
+  const count = input.budget === "draft" || input.budget === "fast" ? 2 : input.budget === "premium" ? 5 : 4;
   const assetWeights: Partial<Record<ArchetypeId, number>> = {
     "ui-demo": route.assets.uiIndexes.length ? 1.5 : 0.9,
     "stop-motion-collage": route.assets.collageIndexes.length >= 2 ? 1.5 : 0.85,
@@ -117,13 +123,16 @@ export function drawBranches(input: ConceptStageInput, route = routeFormats(inpu
     });
     let ticket = next() * weights.reduce((sum, weight) => sum + weight, 0);
     const chosen = weights.findIndex((weight) => (ticket -= weight) < 0);
-    const [archetype] = remainingFormats.splice(chosen, 1);
+    const [drawn] = remainingFormats.splice(chosen, 1);
+    // Testing aid: NSA_FORCE_FORMAT pins every branch to one format (e.g. to exercise one-take).
+    const forced = process.env.NSA_FORCE_FORMAT as ArchetypeId | undefined;
+    const archetype = forced && Object.hasOwn(formats, forced) ? forced : drawn;
     const [genre] = remainingGenres.splice(Math.floor(next() * remainingGenres.length), 1);
     const [constraint] = remainingConstraints.splice(Math.floor(next() * remainingConstraints.length), 1);
     branches.push({ id: `seeded-${index + 1}`, archetype, genre, constraint, ...(actionLed ? { actionLed } : {}) });
   }
   const tropes = (input.research.overusedTropes ?? []).map((trope) => trope.trim()).filter(Boolean);
-  const contrarian = branches[1 + Math.floor(next() * count)];
+  const contrarian = branches[Math.floor(next() * count)];
   contrarian.antiBrief = {
     trope: tropes[Math.floor(next() * tropes.length)] ?? null,
     instruction: "Replace the category's expected opening with a specific, verifiable moment the usual ad would leave out. Name that substitution in sourceBrief. Keep the original brief's objective.",

@@ -14,6 +14,7 @@ import { makeAudio, placeVoice, VOICE_RATE } from "./stages/audio.js";
 import { pickStyle } from "./style.js";
 import { detectBeatGrid, snapToGrid, type BeatGrid } from "./stages/beat.js";
 import { makeTransition } from "./stages/transition.js";
+import { enforceFlatText } from "./stages/flattext.js";
 import { contactSheetReview } from "./stages/review.js";
 import { ledger, loadFalPrices } from "./cost.js";
 import { MODELS } from "./models.js";
@@ -29,7 +30,7 @@ const DIMENSIONS = {
   "4:5": [1080, 1350],
 } as const;
 
-type History = Record<string, { runId: string; archetype: ArchetypeId; title: string; style?: string }[]>;
+type History = Record<string, { runId: string; archetype: ArchetypeId; title: string; style?: string; logline?: string }[]>;
 const HISTORY_FILE = resolve("outputs/.history.json");
 
 async function loadHistory(): Promise<History> {
@@ -121,10 +122,18 @@ async function main() {
 
     const endCardSec = 1.5;
     // Motion, the optional transition and audio are independent; run them together.
+    // End card sits over the film's last picture, not flat colour.
+    const endImage = [...assets.shots].reverse().find((s) => ["gen", "photo", "overlay"].includes(s.kind) && s.imageFile && !s.placeholder)?.imageFile ?? null;
+    // Cap text on flat colour by converting excess cards into type-over-image (free: reuses pictures).
+    const flat = enforceFlatText(assets.shots, style, endCardSec, !!endImage);
+    tracer.note("flat_text", { budget: flat.budget, before: Math.round(flat.before * 100) / 100, after: Math.round(flat.after * 100) / 100, converted: flat.converted });
+    log(`flat text: ${Math.round(flat.before * 100)}% → ${Math.round(flat.after * 100)}% of runtime (budget ${Math.round(flat.budget * 100)}%)${flat.converted.length ? `, converted ${flat.converted.join(", ")} to type-over-image` : ""}`);
+    const pictured = flat.shots;
+
     const [moved, bridged, audio] = await Promise.all([
-      makeMotion(assets.shots, assets.frameUrls, budget, workDir, tracer, fallbacks),
-      makeTransition(assets.shots, assets.frameUrls, budget, workDir, tracer, fallbacks),
-      makeAudio(brief, res, concept, assets.shots, endCardSec, budget, style, workDir, tracer, fallbacks),
+      makeMotion(pictured, assets.frameUrls, budget, workDir, tracer, fallbacks),
+      makeTransition(pictured, assets.frameUrls, budget, workDir, tracer, fallbacks),
+      makeAudio(brief, res, concept, pictured, endCardSec, budget, style, workDir, tracer, fallbacks),
     ]);
     // Merge: the transition clip wins over the single-shot motion clip for its shot; audio sets minimum lengths.
     const fittedDur = new Map((audio?.shots ?? []).map((s) => [s.id, s.durationSec]));
@@ -174,6 +183,17 @@ async function main() {
         shots = [...shots.slice(0, -1), { ...last, durationSec: Math.round((last.durationSec + voiceEnd + 0.25 - pictureEnd) * 100) / 100 }];
       }
     }
+    // one-take: recompute each segment's offset into the shared clip from the final (snapped) durations
+    {
+      let off = 0;
+      shots = shots.map((s) => {
+        if (s.clipOffsetSec === undefined) return s;
+        if (!s.continues) off = 0;
+        const o = { ...s, clipOffsetSec: Math.round(off * 100) / 100 };
+        off += s.durationSec;
+        return o;
+      });
+    }
     let revealSec: number | null = null;
     {
       let t = 0;
@@ -207,6 +227,7 @@ async function main() {
       revealSec,
       style,
       voiceRate: VOICE_RATE,
+      endImage,
     };
 
     // Remotion copies the run dir into the bundle at bundle time, so bundle only once every asset exists.
@@ -234,8 +255,14 @@ async function main() {
     tracer.finish("ok", `outputs/${brief.slug}/final.mp4`);
     await copyFile(join(workDir, "traces.json"), join(outDir, "traces.json"));
 
-    history[brief.slug] = [{ runId, archetype: concept.archetype, title: concept.title, style: style.id }, ...(history[brief.slug] ?? [])];
-    await writeFile(HISTORY_FILE, JSON.stringify(history, null, 2));
+    // Re-read just before writing: parallel runs each loaded history at start, and writing
+    // that stale copy dropped the other runs' entries (so repeat penalties never fired).
+    const latest = await loadHistory();
+    latest[brief.slug] = [
+      { runId, archetype: concept.archetype, title: concept.title, logline: concept.logline, style: style.id },
+      ...(latest[brief.slug] ?? []),
+    ].slice(0, 12);
+    await writeFile(HISTORY_FILE, JSON.stringify(latest, null, 2));
     log(
       `done → outputs/${brief.slug}/final.mp4 · est. cost $${cost.total_usd.toFixed(3)} (fal $${cost.fal_usd.toFixed(3)}, Claude $${cost.anthropic_usd.toFixed(3)})`,
     );

@@ -73,7 +73,11 @@ export type ArchetypeId =
   | "surreal-metaphor"
   | "lofi-ugc"
   | "stop-motion-collage"
-  | "music-video";
+  | "music-video"
+  /** One continuous generated camera move, no cuts */
+  | "one-take"
+  /** Full-frame screen recording of the product, cursor + zooms */
+  | "screen-record";
 
 /**
  * draft:    no fal spend at all; generated shots render as placeholders (animatic)
@@ -90,7 +94,7 @@ export interface ConceptStageInput {
   seed: number;
   budget: Budget;
   /** Archetypes used by earlier runs of this brief, most recent first */
-  history: { runId: string; archetype: ArchetypeId; title: string; style?: string }[];
+  history: { runId: string; archetype: ArchetypeId; title: string; style?: string; logline?: string }[];
   /** Directory for any files the concept stage wants to keep */
   workDir: string;
   tracer: Tracer;

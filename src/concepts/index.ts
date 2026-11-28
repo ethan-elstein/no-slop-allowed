@@ -18,10 +18,11 @@ function selectFallback(input: ConceptStageInput, facts: string[], reason: strin
 }
 
 /**
- * Variety across runs of the same brief: formats this brief used in its last two
- * runs lose 4 points, then the winner is drawn (seeded) from pitches within 5 points
- * of the best, weighted by score. Strong pitches still win most of the time; the
- * same brief no longer converges on one "obvious" format.
+ * Variety across runs of the same brief. Once a brief has history, the free
+ * "original" pitch loses 3 points (it already had its turn at the obvious idea),
+ * formats used in the last two runs lose 6, and the winner is drawn (seeded) from
+ * pitches within 8 points of the best, weighted by score (temperature 3).
+ * Measured before this: three EP-133 runs all picked the original micro-story pitch.
  */
 export function sampleWinner(
   eligible: ConceptScore[],
@@ -32,12 +33,14 @@ export function sampleWinner(
   const recent = new Set(history.slice(0, 2).map((h) => h.archetype));
   const adjusted = eligible.map((s) => {
     const arch = candidates.find((c) => c.id === s.conceptId)?.archetype;
-    const penalty = arch && recent.has(arch) ? 4 : 0;
-    return { s, arch, penalty, adj: s.total - penalty };
+    const repeat = arch && recent.has(arch) ? 6 : 0;
+    const penalty = repeat;
+    // Surprise counts double: the critic's total weights it like the other four criteria.
+    return { s, arch, penalty, adj: s.total + (s.surprise ?? 0) - penalty };
   });
   const best = Math.max(...adjusted.map((a) => a.adj));
-  const pool = adjusted.filter((a) => a.adj >= best - 5);
-  const weights = pool.map((a) => Math.exp((a.adj - best) / 2));
+  const pool = adjusted.filter((a) => a.adj >= best - 8);
+  const weights = pool.map((a) => Math.exp((a.adj - best) / 3));
   const sum = weights.reduce((x, y) => x + y, 0);
   let r = rng(seed + 4242)() * sum;
   let chosen = pool[0];
@@ -58,7 +61,7 @@ export function sampleWinner(
     chosen.s.conceptId === eligible[0]?.conceptId
       ? "top-ranked"
       : chosen.s.conceptId === top.s.conceptId
-        ? `ranked first after a −4 repeat-format penalty on ${[...recent].join("/")}`
+        ? "ranked first after repeat/obvious penalties"
         : `drawn from the near-top pool (p=${log.pool.find((p) => p.id === chosen.s.conceptId)?.weight})`;
   return { winner: chosen.s, note, log };
 }

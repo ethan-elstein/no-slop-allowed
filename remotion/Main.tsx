@@ -526,6 +526,58 @@ const TypeScene: React.FC<SceneProps> = ({ shot, p, frames, bg, startSec, box })
   );
 };
 
+/**
+ * Type over a picture (instead of a flat-colour card). Two treatments, picked per shot:
+ * "scrim" — the image with a dark gradient and the pack's kinetic type in white;
+ * "knockout" — the image blurred and dimmed behind, and the words filled with the image itself.
+ */
+const OverlayScene: React.FC<SceneProps> = (props) => {
+  const { shot, p, frames, startSec } = props;
+  const frame = useFrame(p);
+  const { width, height } = useVideoConfig();
+  const transform = useMotion(shot.motion, frames, p);
+  if (!shot.imageFile) return <TypeScene {...props} />;
+  const src = staticFile(shot.imageFile);
+  const knockout = hash01(shot.id, 9) > 0.5 && styleOf(p).typeLayout !== "typewriter";
+  if (!knockout) {
+    return (
+      <AbsoluteFill>
+        <Img src={src} style={{ width: "100%", height: "100%", objectFit: "cover", transform }} />
+        <AbsoluteFill style={{ background: "linear-gradient(to top, rgba(0,0,0,0.72), rgba(0,0,0,0.25) 55%, rgba(0,0,0,0.1))" }} />
+        <TypeScene {...props} bg="#000000" />
+      </AbsoluteFill>
+    );
+  }
+  const lines = (shot.lines?.length ? shot.lines : [shot.caption ?? p.brandName]).map((l) => applyCase(l, p.type.case));
+  const beats = beatOffsets(p, startSec, lines.length, Math.round(frames * 0.5));
+  const idx = Math.max(0, beats.filter((b, i) => i === 0 || frame >= b).length - 1);
+  const line = lines[Math.min(idx, lines.length - 1)];
+  const big = Math.min(height * 0.6, (width * 1.05) / (Math.max(line.length, 2) * 0.52));
+  const s = snap(frame, idx === 0 ? -2 : beats[idx], 4);
+  return (
+    <AbsoluteFill style={{ justifyContent: "center", alignItems: "center", overflow: "hidden" }}>
+      <Img src={src} style={{ position: "absolute", width: "100%", height: "100%", objectFit: "cover", transform, filter: "blur(10px) brightness(0.4) saturate(0.8)" }} />
+      <div
+        style={{
+          ...typeStyle(p, big),
+          lineHeight: 0.85,
+          whiteSpace: "nowrap",
+          color: "transparent",
+          backgroundImage: `url(${src})`,
+          backgroundSize: `${width}px ${height}px`,
+          backgroundPosition: "center",
+          WebkitBackgroundClip: "text",
+          backgroundClip: "text",
+          transform: `scale(${1.1 - 0.1 * s})`,
+          filter: "drop-shadow(0 4px 18px rgba(0,0,0,0.6)) brightness(1.25) contrast(1.1)",
+        }}
+      >
+        {line}
+      </div>
+    </AbsoluteFill>
+  );
+};
+
 const StatScene: React.FC<SceneProps> = ({ shot, p, frames, bg }) => {
   const { width, height } = useVideoConfig();
   const frame = useFrame(p);
@@ -584,10 +636,11 @@ const UiScene: React.FC<SceneProps> = ({ shot, p, frames, bg }) => {
   const showResult = !!ui.result && frame >= resultAt;
   const resultIn = snap(frame, resultAt, 6);
 
-  // Card geometry (absolute, so the cursor can target the button)
-  const cardW = width * 0.88;
+  // Card geometry (absolute, so the cursor can target the button). "screen" = full-frame capture.
+  const screen = ui.style === "screen";
+  const cardW = screen ? width : width * 0.88;
   const cardX = (width - cardW) / 2;
-  const cardH = Math.min(height * 0.7, width * 1.05);
+  const cardH = screen ? height : Math.min(height * 0.7, width * 1.05);
   const cardY = (height - cardH) / 2;
   const btnW = fs * 6.5;
   const btnH = fs * 2.1;
@@ -599,8 +652,10 @@ const UiScene: React.FC<SceneProps> = ({ shot, p, frames, bg }) => {
   const pressed = frame >= clickAt && frame < clickAt + 4;
   const ripple = interpolate(frame, [clickAt, clickAt + 10], [0, 1], { extrapolateLeft: "clamp", extrapolateRight: "clamp" });
 
+  // Screen capture: the view zooms toward the button as the cursor arrives, like a screen-recording edit.
+  const zoom = screen ? interpolate(frame, [typeEnd - 4, clickAt], [1, 1.45], { extrapolateLeft: "clamp", extrapolateRight: "clamp", easing: Easing.inOut(Easing.cubic) }) : 1;
   return (
-    <AbsoluteFill>
+    <AbsoluteFill style={{ transform: `scale(${zoom})`, transformOrigin: `${btnX + btnW / 2}px ${btnY + btnH / 2}px` }}>
       <div
         style={{
           position: "absolute",
@@ -609,12 +664,12 @@ const UiScene: React.FC<SceneProps> = ({ shot, p, frames, bg }) => {
           width: cardW,
           height: cardH,
           background: "#ffffff",
-          borderRadius: width * 0.03,
-          boxShadow: "0 30px 80px rgba(0,0,0,0.35)",
-          border: luminance(bg) > 0.7 ? `${Math.max(2, width * 0.002)}px solid rgba(0,0,0,0.14)` : "none",
+          borderRadius: screen ? 0 : width * 0.03,
+          boxShadow: screen ? "none" : "0 30px 80px rgba(0,0,0,0.35)",
+          border: !screen && luminance(bg) > 0.7 ? `${Math.max(2, width * 0.002)}px solid rgba(0,0,0,0.14)` : "none",
           overflow: "hidden",
-          transform: `translateY(${(1 - cardIn) * 8}%) scale(${0.97 + 0.03 * cardIn})`,
-          opacity: cardIn,
+          transform: screen ? undefined : `translateY(${(1 - cardIn) * 8}%) scale(${0.97 + 0.03 * cardIn})`,
+          opacity: screen ? 1 : cardIn,
           fontFamily: '"Helvetica Neue", Helvetica, Arial, sans-serif',
         }}
       >
@@ -804,7 +859,8 @@ const ClipScene: React.FC<{ shot: RenderedShot; fps: number }> = ({ shot, fps })
   const frame = useCurrentFrame();
   const holdAt = shot.clipHoldSec != null && shot.holdFile ? Math.round(shot.clipHoldSec * fps) : Infinity;
   if (frame >= holdAt) return <Img src={staticFile(shot.holdFile!)} style={{ width: "100%", height: "100%", objectFit: "cover" }} />;
-  return <OffthreadVideo src={staticFile(shot.videoFile!)} muted style={{ width: "100%", height: "100%", objectFit: "cover" }} />;
+  // one-take segments start partway into the shared take clip
+  return <OffthreadVideo src={staticFile(shot.videoFile!)} startFrom={Math.round((shot.clipOffsetSec ?? 0) * fps)} muted style={{ width: "100%", height: "100%", objectFit: "cover" }} />;
 };
 
 const ShotView: React.FC<{ shot: RenderedShot; p: CompositionProps; frames: number; startSec: number }> = ({ shot, p, frames, startSec }) => {
@@ -837,6 +893,10 @@ const ShotView: React.FC<{ shot: RenderedShot; p: CompositionProps; frames: numb
       case "grid":
         body = <CollageScene {...sp} />;
         break;
+      case "overlay":
+        body = <OverlayScene {...sp} />;
+        captionable = false;
+        break;
       case "split":
         body = <SplitScene {...sp} bg={bgColour(p, shot.background === "brand" ? "accent" : shot.background)} />;
         captionable = false;
@@ -848,7 +908,9 @@ const ShotView: React.FC<{ shot: RenderedShot; p: CompositionProps; frames: numb
   const { width } = useVideoConfig();
   // Handheld shake: smooth pseudo-random drift (stepped packs jitter per pose).
   const sf = st.stepped > 1 ? Math.floor(raw / st.stepped) * st.stepped : raw;
-  const amp = st.shake * width;
+  // Handheld feel only on picture shots, never on type/UI cards.
+  const isPicture = !!shot.videoFile || ["gen", "photo", "grid", "overlay"].includes(shot.kind);
+  const amp = isPicture ? st.shake * width : 0;
   const shake = amp
     ? `translate(${amp * (Math.sin(sf * 0.37 + startSec) + 0.5 * Math.sin(sf * 1.13))}px, ${amp * (Math.cos(sf * 0.29 + startSec) + 0.5 * Math.sin(sf * 0.91))}px) scale(${1 + (st.shake * 4)})`
     : undefined;
@@ -939,13 +1001,21 @@ const EndCard: React.FC<{ p: CompositionProps }> = ({ p }) => {
   const accent = accentOn(p, bg);
   const s = snap(frame, -1, 5);
   const bar = useIn(4, p);
+  const over = !!p.endImage;
+  const head = over ? "#ffffff" : ink;
   return (
     <AbsoluteFill style={{ backgroundColor: bg, justifyContent: "center", padding: width * 0.08 }}>
+      {over ? (
+        <>
+          <Img src={staticFile(p.endImage!)} style={{ position: "absolute", inset: 0, width: "100%", height: "100%", objectFit: "cover", filter: "brightness(0.45) blur(3px)", transform: `scale(${1.08 - 0.04 * s})` }} />
+          <AbsoluteFill style={{ background: "linear-gradient(to right, rgba(0,0,0,0.55), rgba(0,0,0,0))" }} />
+        </>
+      ) : null}
       <div style={{ overflow: "hidden" }}>
-        <div style={{ ...typeStyle(p, width * 0.12), color: ink, transform: `translateY(${(1 - s) * 105}%)` }}>{applyCase(p.endCard.headline, p.type.case)}</div>
+        <div style={{ ...typeStyle(p, width * 0.12), color: head, transform: `translateY(${(1 - s) * 105}%)` }}>{applyCase(p.endCard.headline, p.type.case)}</div>
       </div>
-      <div style={{ height: width * 0.012, width: `${bar * 30}%`, background: accent, margin: `${width * 0.04}px 0` }} />
-      {p.endCard.sub ? <div style={{ ...textStyle(p, width * 0.045, 600), color: ink, opacity: bar * 0.85 }}>{p.endCard.sub}</div> : null}
+      <div style={{ height: width * 0.012, width: `${bar * 30}%`, background: over ? (p.palette[1] ?? accent) : accent, margin: `${width * 0.04}px 0` }} />
+      {p.endCard.sub ? <div style={{ ...textStyle(p, width * 0.045, 600), color: head, opacity: bar * 0.85 }}>{p.endCard.sub}</div> : null}
     </AbsoluteFill>
   );
 };

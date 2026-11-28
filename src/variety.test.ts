@@ -40,3 +40,21 @@ test("winner is drawn from the near-top pool, never a weak pitch, and repeats ar
   for (let seed = 0; seed < 60; seed++) if (sampleWinner(eligible, candidates, history, seed).winner.conceptId === "a") aWins++;
   assert.ok(aWins < 20, `repeat format should be demoted (won ${aWins}/60)`);
 });
+
+import { enforceFlatText } from "./stages/flattext.js";
+import type { RenderedShot } from "./types.js";
+
+test("flat-text budget converts type/stat cards into type-over-image until under budget", () => {
+  const style = pickStyle("micro-story", 1);
+  const mk = (id: string, kind: RenderedShot["kind"], d: number, img: string | null = null): RenderedShot =>
+    ({ id, kind, durationSec: d, purpose: "", motion: "push-in", caption: null, captionPosition: "bottom", background: "brand", imageFile: img, videoFile: null, lines: ["two words"] }) as RenderedShot;
+  const shots = [mk("s1", "gen", 1, "a.jpg"), mk("s2", "type", 1.2), mk("s3", "stat", 1), mk("s4", "gen", 1, "b.jpg"), mk("s5", "type", 1)];
+  const r = enforceFlatText(shots, style, 1.5, true);
+  assert.ok(r.before > 0.4, `starts heavy (${r.before})`);
+  assert.ok(r.after <= r.budget + 1e-9, `ends under budget (${r.after} ≤ ${r.budget})`);
+  for (const id of r.converted) {
+    const s = r.shots.find((x) => x.id === id)!;
+    assert.equal(s.kind, "overlay");
+    assert.ok(s.imageFile, "converted card reuses a picture");
+  }
+});

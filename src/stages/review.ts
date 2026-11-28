@@ -14,6 +14,7 @@ import type { CompositionProps, RenderedShot } from "../types.js";
 import { errMsg } from "../util.js";
 import { renderStills } from "./render.js";
 import { isStockCopy } from "./voice-copy.js";
+import { convertToOverlay } from "./flattext.js";
 
 type CaptionAction = "ok" | "caption-top" | "caption-bottom" | "scrim" | "drop-caption";
 
@@ -27,6 +28,7 @@ interface Sample {
 
 interface Verdict {
   cohesion: string;
+  genericAd?: { verdict: boolean; why: string; convert: string[] };
   shots: { shotId: string; issue: string | null; action: CaptionAction }[];
   repeats: { shotIds: string[]; note: string }[];
   motion: { shotId: string; firstBadImage: number | null; reason: string }[];
@@ -67,7 +69,7 @@ export async function contactSheetReview(
     }
     await renderStills(serveUrl, props, stillJobs, 0.5);
     for (const s of props.shots) {
-      if (!s.videoFile) continue;
+      if (!s.videoFile || s.continues) continue; // a one-take clip is sampled once, from its root shot
       const clip = join(workDir, s.videoFile);
       const len = Math.min(s.durationSec, await probeDuration(clip).catch(() => s.durationSec));
       for (const t of [len * 0.45, len * 0.75, Math.max(0, len - 0.1)]) {
@@ -123,8 +125,9 @@ Check:
 3. Repeats: shots that look like the same frame twice (same image, same framing). List them.
 4. Motion clips: for each clip, the number of the FIRST image where it goes wrong (melting/warping product, extra fingers, garbled text appearing, sudden morph), or null if all its frames are fine.
 5. Copy: rewrite ONLY the lines listed above as stock phrasing (if any); keep the meaning and any factual claim exactly, and the length (max 6 words). Otherwise return [].
+6. Generic-ad check: does the film read as a generic tech or Apple-style ad — slogans on flat colour, minimal white/black type cards, a hero-product-spin look? Say yes/no and why, and list the ids of any "type" or "stat" shots that should move onto pictures (they'll be converted to words over a neighbouring image).
 
-Return { "cohesion": string, "shots": [{ "shotId": string, "issue": string|null, "action": "ok"|"caption-top"|"caption-bottom"|"scrim"|"drop-caption" }], "repeats": [{ "shotIds": string[], "note": string }], "motion": [{ "shotId": string, "firstBadImage": number|null, "reason": string }], "copy": [{ "shotId": string, "field": "caption"|"line"|"endCard", "from": string, "to": string }] }`,
+Return { "cohesion": string, "genericAd": { "verdict": boolean, "why": string, "convert": string[] }, "shots": [{ "shotId": string, "issue": string|null, "action": "ok"|"caption-top"|"caption-bottom"|"scrim"|"drop-caption" }], "repeats": [{ "shotIds": string[], "note": string }], "motion": [{ "shotId": string, "firstBadImage": number|null, "reason": string }], "copy": [{ "shotId": string, "field": "caption"|"line"|"endCard", "from": string, "to": string }] }`,
       });
     } catch (err) {
       log.error = errMsg(err);
@@ -197,8 +200,19 @@ Return { "cohesion": string, "shots": [{ "shotId": string, "issue": string|null,
       log.applied.push(done ? `${c.shotId}: copy "${c.from}" → "${c.to}"` : `${c.shotId}: copy suggestion not applied (text not found): "${c.to}"`);
     }
     for (const r of verdict.repeats ?? []) log.applied.push(`repeat noted (not auto-fixed): ${r.shotIds.join(", ")} — ${r.note}`);
+    // Generic-ad check: move the named type/stat cards onto pictures.
+    let outShots: RenderedShot[] = shots;
+    if (verdict.genericAd?.verdict) {
+      for (const id of verdict.genericAd.convert ?? []) {
+        const next = convertToOverlay(outShots, id);
+        if (next) {
+          outShots = next;
+          log.applied.push(`${id}: generic-ad check — moved words onto a picture (${verdict.genericAd.why})`);
+        }
+      }
+    }
 
     rec.toolCall({ tool: "contact-sheet", arguments: { images: samples.length }, result: { applied: log.applied } });
-    return { props: { ...props, shots, endCard }, log };
+    return { props: { ...props, shots: outShots, endCard }, log };
   });
 }

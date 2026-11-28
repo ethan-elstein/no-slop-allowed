@@ -7,8 +7,8 @@ export type Motion = "push-in" | "pull-out" | "pan-left" | "pan-right" | "rise" 
  * Scene kinds. Only "gen" costs money; everything else is drawn in Remotion
  * from real reference images, brand colours and copy.
  */
-export type ShotKind = "gen" | "photo" | "type" | "stat" | "ui" | "grid" | "split";
-export const SHOT_KINDS: ShotKind[] = ["gen", "photo", "type", "stat", "ui", "grid", "split"];
+export type ShotKind = "gen" | "photo" | "type" | "stat" | "ui" | "grid" | "split" | "overlay";
+export const SHOT_KINDS: ShotKind[] = ["gen", "photo", "type", "stat", "ui", "grid", "split", "overlay"];
 
 export type Bg = "brand" | "accent" | "light" | "dark";
 
@@ -39,7 +39,9 @@ export interface Shot {
    * moves to a button with that label and clicks it, and `result` appears as the
    * visible outcome (the state change).
    */
-  ui?: { style: "notes" | "chat" | "transcript" | "window"; title: string; items: string[]; action?: string; result?: string };
+  ui?: { style: "notes" | "chat" | "transcript" | "window" | "screen"; title: string; items: string[]; action?: string; result?: string };
+  /** one-take format: this shot continues the previous shot's camera move (same generated clip) */
+  continues?: boolean;
   /** Story role: "hook" opens, "reveal" is the turn (music dips before it, J-cut lands on it), "payoff" closes */
   beat?: "hook" | "reveal" | "payoff";
 }
@@ -69,6 +71,10 @@ export interface RenderedShot extends Shot {
   holdFile?: string;
   /** Contact-sheet review: put a soft scrim behind the caption on a busy frame */
   scrim?: boolean;
+  /** Where this shot starts inside its (shared) motion clip, in seconds — one-take segments */
+  clipOffsetSec?: number;
+  /** A type/stat card converted to type-over-image: the shot whose image it reuses */
+  overlayFrom?: string;
 }
 
 export interface BeatInfo {
@@ -95,6 +101,8 @@ export interface CompositionProps {
   voice: AudioTrack[];
   /** Beat grid for snapping animation accents (null in draft/silent films) */
   beat: BeatInfo | null;
+  /** Image behind the end card (last picture in the film); null = flat colour */
+  endImage?: string | null;
   /** Start of the reveal shot: the music dips just before it */
   revealSec: number | null;
   /** Style pack (fonts, captions, grade, motion feel); null = legacy defaults */
