@@ -23,8 +23,13 @@ export const MODELS = {
 
   /** Motion pass on the opening frame: $0.019/s × 5s */
   imageToVideoCheap: "minimax/h3-max-turbo/image-to-video",
+  /** Voiceover, $0.10 / 1k characters (returns word timestamps) */
+  tts: "fal-ai/elevenlabs/tts/eleven-v3",
+  /** Music bed on fast/standard, $0.02 per track */
+  music: "fal-ai/stable-audio-3/small/music/text-to-audio",
+  /** Music bed on premium, $0.60 / min */
+  musicPremium: "elevenlabs/music/v2.5",
+
   // Not wired yet
   imageToVideo: "kling/v4/flash/image-to-video", // $0.094/s
-  tts: "fal-ai/elevenlabs/tts/eleven-v3", // $0.10 / 1k chars
-  music: "elevenlabs/music/v2.5", // $0.60 / min
 } as const;

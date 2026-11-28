@@ -66,6 +66,16 @@ export interface CompositionProps {
   shots: RenderedShot[];
   endCard: ShotList["endCard"];
   endCardSec: number;
-  musicFile: string | null;
-  voiceFile: string | null;
+  /** Music bed for the whole film (ducked under voice, faded out at the end) */
+  music: AudioTrack | null;
+  /** Voiceover lines placed on the timeline */
+  voice: AudioTrack[];
+}
+
+export interface AudioTrack {
+  /** Path relative to the run dir */
+  file: string;
+  startSec: number;
+  durationSec: number;
+  label: string;
 }

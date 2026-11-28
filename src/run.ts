@@ -10,6 +10,7 @@ import { research } from "./stages/research.js";
 import { makeShotList } from "./stages/shotlist.js";
 import { makeAssets } from "./stages/assets.js";
 import { makeMotion } from "./stages/motion.js";
+import { makeAudio } from "./stages/audio.js";
 import { ledger, loadFalPrices } from "./cost.js";
 import { MODELS } from "./models.js";
 import { renderVideo } from "./stages/render.js";
@@ -69,7 +70,7 @@ async function main() {
     const pricesLoaded =
       budget === "draft"
         ? Promise.resolve()
-        : loadFalPrices([...Object.values(MODELS.image), "openrouter/router/vision", MODELS.imageToVideoCheap]);
+        : loadFalPrices([...Object.values(MODELS.image), "openrouter/router/vision", MODELS.imageToVideoCheap, MODELS.tts, MODELS.music, MODELS.musicPremium]);
     const res = await research(brief, outDir, tracer, { fresh: values["fresh-research"] });
     tracer.note("research", res);
     log(
@@ -106,10 +107,23 @@ async function main() {
       );
     }
 
-    const shots = await makeMotion(assets.shots, assets.frameUrls, budget, workDir, tracer, fallbacks);
+    const endCardSec = 2;
+    // Motion and audio are independent; audio may lengthen shots to fit their voice lines.
+    const [moved, audio] = await Promise.all([
+      makeMotion(assets.shots, assets.frameUrls, budget, workDir, tracer, fallbacks),
+      makeAudio(brief, res, concept, assets.shots, endCardSec, budget, workDir, tracer, fallbacks),
+    ]);
+    const fittedDur = new Map((audio?.shots ?? []).map((s) => [s.id, s.durationSec]));
+    const shots = moved.map((s) => ({ ...s, durationSec: fittedDur.get(s.id) ?? s.durationSec }));
     const clips = shots.filter((s) => s.videoFile).map((s) => s.id);
     tracer.note("motion", { animated: clips, from_opening_winner: assets.opening?.winner ?? null });
     if (clips.length) log(`motion: animated ${clips.join(", ")}`);
+    if (audio) {
+      tracer.note("audio", { plan: audio.plan, voice: audio.voice, music: audio.music });
+      log(
+        `audio: ${audio.voice.length} VO lines (${audio.plan.voice}), music ${audio.music ? "yes" : "none"}${audio.plan.voiceover ? "" : " — music-led, no voiceover"}`,
+      );
+    }
 
     const [width, height] = DIMENSIONS[concept.aspectRatio];
     const props: CompositionProps = {
@@ -121,9 +135,9 @@ async function main() {
       type: list.type,
       shots,
       endCard: list.endCard,
-      endCardSec: 2,
-      musicFile: null,
-      voiceFile: null,
+      endCardSec,
+      music: audio?.music ?? null,
+      voice: audio?.voice ?? [],
     };
     await writeFile(join(workDir, "props.json"), JSON.stringify(props, null, 2));
 

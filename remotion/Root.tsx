@@ -28,8 +28,8 @@ const defaults: CompositionProps = {
   ],
   endCard: { headline: "Preview", sub: "end card" },
   endCardSec: 2,
-  musicFile: null,
-  voiceFile: null,
+  music: null,
+  voice: [],
 };
 
 export const Root: React.FC = () => (

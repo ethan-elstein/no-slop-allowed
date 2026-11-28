@@ -103,13 +103,14 @@ const Caption: React.FC<{ text: string; position: RenderedShot["captionPosition"
   bg,
 }) => {
   const frame = useCurrentFrame();
-  const { fps, width } = useVideoConfig();
+  const { fps, width, height } = useVideoConfig();
   const words = applyCase(text, p.type.case).split(/\s+/);
   const chip = accentOn(p, bg);
-  const size = 0.068 * width;
+  // Smaller chips hugging the edge, so captions cover as little of the image as possible.
+  const size = 0.052 * Math.min(width, height * 0.75);
   const justify = position === "top" ? "flex-start" : position === "center" ? "center" : "flex-end";
   return (
-    <AbsoluteFill style={{ justifyContent: justify, alignItems: "flex-start", padding: width * 0.07, paddingBottom: width * 0.16, paddingTop: width * 0.16 }}>
+    <AbsoluteFill style={{ justifyContent: justify, alignItems: "flex-start", padding: width * 0.05, paddingBottom: height * 0.06, paddingTop: height * 0.06 }}>
       <div style={{ display: "flex", flexWrap: "wrap", gap: size * 0.22, maxWidth: "92%" }}>
         {words.map((w, i) => {
           const s = spring({ frame: frame - 3 - i * 3, fps, config: { damping: 200, mass: 0.6 } });
@@ -430,8 +431,29 @@ export const Main: React.FC<CompositionProps> = (p) => {
       <Sequence from={from} durationInFrames={Math.round(p.endCardSec * p.fps)}>
         <EndCard p={p} />
       </Sequence>
-      {p.musicFile ? <Audio src={staticFile(p.musicFile)} volume={0.6} /> : null}
-      {p.voiceFile ? <Audio src={staticFile(p.voiceFile)} /> : null}
+      {p.voice.map((v, i) => (
+        <Sequence key={`vo-${i}`} from={Math.round(v.startSec * p.fps)} durationInFrames={Math.ceil((v.durationSec + 0.5) * p.fps)}>
+          <Audio src={staticFile(v.file)} volume={1} />
+        </Sequence>
+      ))}
+      {p.music ? <Audio src={staticFile(p.music.file)} volume={(f) => musicVolume(f, p)} /> : null}
     </AbsoluteFill>
   );
 };
+
+/** Music sits at 0.40, ducks to 0.12 under each voice line (with ~0.25s ramps), fades in and out. */
+function musicVolume(frame: number, p: CompositionProps): number {
+  const fps = p.fps;
+  const total = totalFrames(p);
+  const ramp = Math.round(0.25 * fps);
+  let duck = 0;
+  for (const v of p.voice) {
+    const a = v.startSec * fps;
+    const b = (v.startSec + v.durationSec) * fps;
+    const d = interpolate(frame, [a - ramp, a, b, b + ramp], [0, 1, 1, 0], { extrapolateLeft: "clamp", extrapolateRight: "clamp" });
+    duck = Math.max(duck, d);
+  }
+  const fadeIn = interpolate(frame, [0, 6], [0, 1], { extrapolateRight: "clamp" });
+  const fadeOut = interpolate(frame, [total - fps * 1.2, total - 2], [1, 0], { extrapolateLeft: "clamp", extrapolateRight: "clamp" });
+  return (0.4 - 0.28 * duck) * fadeIn * fadeOut;
+}
