@@ -1,10 +1,25 @@
 import assert from "node:assert/strict";
-import { test, type TestContext } from "node:test";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { after, before, mock, test, type TestContext } from "node:test";
 import type { ConceptStageInput, TraceToolCall } from "../contracts.js";
+import { ledger, resetLedger } from "../cost.js";
+import { MODELS } from "../models.js";
 import { brandTestPrompt } from "./brand-test.js";
 import { drawBranches, formats, routeFormats, type Branch } from "./directions.js";
 import { selectConcept } from "./index.js";
-import { parsePitch } from "./pitch.js";
+import { parsePitch, pickPitchReference, pitchPrompt } from "./pitch.js";
+
+let mockRequest: (init?: RequestInit) => Response | Promise<Response> = () => {
+  throw new Error("Unexpected network call in concept tests");
+};
+
+before(() => {
+  // The shared Anthropic client caches its fetch implementation once.
+  mock.method(globalThis, "fetch", (_url: string, init?: RequestInit) => mockRequest(init));
+});
+after(() => mock.restoreAll());
 
 function fixture(budget: ConceptStageInput["budget"] = "standard") {
   const steps: { name: string; calls: TraceToolCall[] }[] = [];
@@ -53,11 +68,26 @@ function setKey(t: TestContext, value?: string) {
 
 function bodyOf(init: RequestInit | undefined) {
   const body = JSON.parse(String(init?.body));
-  return JSON.parse(body.messages[0].content);
+  const content = body.messages[0].content;
+  const part = content.find(({ type }: { type: string }) => type === "text");
+  return { body, content, prompt: JSON.parse(part.text.split("\n\nRespond with one JSON object", 1)[0]) };
 }
 
 function modelResponse(value: unknown) {
-  return Response.json({ content: [{ type: "text", text: JSON.stringify(value) }] });
+  const events = [
+    { type: "message_start", message: {
+      id: "msg_concept_test", type: "message", role: "assistant", model: MODELS.llm, content: [],
+      stop_reason: null, stop_sequence: null, usage: { input_tokens: 200, output_tokens: 0 },
+    } },
+    { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
+    { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: JSON.stringify(value) } },
+    { type: "content_block_stop", index: 0 },
+    { type: "message_delta", delta: { stop_reason: "end_turn", stop_sequence: null }, usage: { output_tokens: 80 } },
+    { type: "message_stop" },
+  ];
+  return new Response(events.map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join(""), {
+    headers: { "content-type": "text/event-stream" },
+  });
 }
 
 function examplePitch(branch: Branch) {
@@ -116,19 +146,41 @@ test("the production contract accepts 12–25 seconds and rejects voiceover reli
     /breaks the assigned format/);
 });
 
-test("pitches overlap and one failed branch does not prevent selection", async (t) => {
+test("pitches overlap and one failed branch does not prevent selection", { timeout: 5000 }, async (t) => {
   const { input, steps } = fixture();
   setKey(t, "mock-key-for-tests");
+  resetLedger();
+  const directory = await mkdtemp(join(tmpdir(), "concept-reference-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const image = join(directory, "screen.png");
+  await writeFile(image, Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jCy8AAAAASUVORK5CYII=", "base64"));
+  input.research.references = [
+    { path: join(directory, "missing.png"), kind: "product", description: "Stale catalogue entry", onScreen: false },
+    { path: image, kind: "ui", description: "Actual app notes panel", onScreen: true },
+  ];
+  input.research.angles = ["The only thing typed was a question mark."];
+  input.research.overusedTropes = ["Stacking calendars on screen"];
   let pending = 0;
   let peak = 0;
-  t.mock.method(globalThis, "fetch", async (_url: string, init?: RequestInit) => {
-    const prompt = bodyOf(init);
+  let releasePitches!: () => void;
+  const allPitchesArrived = new Promise<void>((resolve) => { releasePitches = resolve; });
+  mockRequest = async (init) => {
+    const { body, content, prompt } = bodyOf(init);
+    assert.equal(body.model, MODELS.llm);
+    assert.equal(body.output_config.effort, "low");
     if (prompt.branch) {
+      assert.equal(content[0].type, "image");
+      assert.equal(prompt.attachedReferenceIndex, 1);
+      assert.deepEqual(prompt.references[1], { index: 1, kind: "ui", description: "Actual app notes panel", onScreen: true });
+      assert.deepEqual(prompt.freshAngles, input.research.angles);
+      assert.deepEqual(prompt.overusedTropes, input.research.overusedTropes);
+      assert.equal(prompt.production.imageToVideoShots, 1);
       pending += 1;
       peak = Math.max(peak, pending);
-      await new Promise((resolve) => setImmediate(resolve));
+      if (pending === 4) releasePitches();
+      await allPitchesArrived;
       pending -= 1;
-      if (prompt.branch.id === "seeded-3") return new Response(null, { status: 429 });
+      if (prompt.branch.id === "seeded-3") return new Response(null, { status: 400 });
       const pitch = examplePitch(prompt.branch);
       if (prompt.branch.id === "original") {
         pitch.onScreenText.push("Unleash your potential", "Not just a notepad. It’s a movement.");
@@ -137,6 +189,7 @@ test("pitches overlap and one failed branch does not prevent selection", async (
     }
 
     if (prompt.storyboards) {
+      assert.equal(content.length, 1);
       assert.deepEqual(Object.keys(prompt), ["storyboards"]);
       assert.deepEqual(prompt.storyboards.map(({ id }: { id: string }) => id), ["A", "B", "C"]);
       return modelResponse({ reviews: ["A", "B", "C"].map((conceptId) => ({
@@ -151,6 +204,7 @@ test("pitches overlap and one failed branch does not prevent selection", async (
     assert.deepEqual(prompt.candidates.map(({ id }: { id: string }) => id), ["A", "B", "C"]);
     assert.ok(prompt.candidates.every((c: { sourceBrief?: string }) => !c.sourceBrief));
     assert.match(prompt.candidates[0].formatCheck, /visible action produces a verified result/);
+    assert.deepEqual(prompt.overusedTropes, input.research.overusedTropes);
     const reviews = ["A", "B", "C"].map((conceptId, index) => ({
       conceptId,
       hook: [10, 6, 8][index],
@@ -163,7 +217,7 @@ test("pitches overlap and one failed branch does not prevent selection", async (
       notes: "The last beat resolves the handover.",
     }));
     return modelResponse({ reviews });
-  });
+  };
 
   const result = await selectConcept(input);
   assert.equal(peak, 4);
@@ -175,7 +229,22 @@ test("pitches overlap and one failed branch does not prevent selection", async (
   assert.equal(steps.filter(({ name }) => name === "concept-pitch").length, 4);
   assert.equal(steps.filter(({ name }) => name === "concept-critic").length, 1);
   assert.equal(steps.filter(({ name }) => name === "concept-redacted-brand-test").length, 1);
+  const costs = ledger().entries;
+  assert.equal(costs.length, 5);
+  assert.ok(costs.some(({ step, usd }) => step === "concept-critic" && usd > 0));
+  assert.ok(costs.every(({ model }) => model === MODELS.llm));
   assert.doesNotMatch(JSON.stringify(steps), /mock-key-for-tests/);
+});
+
+test("draft uses the reference catalogue without attachments or motion", async () => {
+  const { input } = fixture("draft");
+  const branches = drawBranches(input);
+  assert.equal(branches.length, 2);
+  assert.equal(await pickPitchReference(input), undefined);
+  const prompt = JSON.parse(pitchPrompt(input, branches[0], input.research.facts));
+  assert.equal(prompt.production.imageToVideoShots, 0);
+  assert.equal(prompt.production.generatedShotsArePlaceholders, true);
+  assert.deepEqual(prompt.references, []);
 });
 
 test("the blind brand test redacts model codes and brand variants while keeping product behaviour", async (t) => {
@@ -197,12 +266,12 @@ test("the blind brand test redacts model codes and brand variants while keeping 
 test("fast budget uses two pitches and retains a candidate if the critic fails", async (t) => {
   const { input, steps } = fixture("fast");
   setKey(t, "mock-key-for-tests");
-  t.mock.method(globalThis, "fetch", async (_url: string, init?: RequestInit) => {
-    const prompt = bodyOf(init);
+  mockRequest = (init) => {
+    const { prompt } = bodyOf(init);
     return prompt.branch
       ? modelResponse(examplePitch(prompt.branch))
-      : new Response(null, { status: 503 });
-  });
+      : new Response(null, { status: 400 });
+  };
 
   const result = await selectConcept(input);
   assert.equal(result.candidates.length, 2);

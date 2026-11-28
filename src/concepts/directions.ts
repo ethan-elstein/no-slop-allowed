@@ -92,7 +92,7 @@ export function drawBranches(input: ConceptStageInput, route = routeFormats(inpu
   const next = rng(branchSeed);
 
   const branches: Branch[] = [{ id: "original" }];
-  const count = input.budget === "fast" ? 1 : 3;
+  const count = input.budget === "draft" || input.budget === "fast" ? 1 : 3;
   for (let index = 0; index < count; index++) {
     const weights = remainingFormats.map((format) =>
       (route.preferred.includes(format) ? 2.5 : 1) / (1 + 3 * (focus.get(format) ?? 0)));
