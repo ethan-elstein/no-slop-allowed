@@ -6,6 +6,7 @@ import { llmJson } from "../llm.js";
 import { MODELS } from "../models.js";
 import type { AudioTrack, RenderedShot } from "../types.js";
 import { download, errMsg } from "../util.js";
+import { selectVoiceTake, SPOKEN_WORDS_PER_SEC, wordBudget, type VoiceLine, type VoiceTake } from "./voice-copy.js";
 
 /**
  * ElevenLabs v3 preset voices the planner may use. Deliberately limited to the
@@ -29,23 +30,21 @@ export interface AudioPlan {
   voice: string;
   voiceDirection: string;
   /** One optional line per shot; shots without a line are left to music and picture */
-  lines: { shotId: string; text: string }[];
+  lines: VoiceLine[];
   music: { prompt: string; negative: string; bpm: number; energyCurve: string };
   rationale: string;
 }
+
+type AudioDraft = Omit<AudioPlan, "lines" | "voiceDirection"> & {
+  takes: VoiceTake[];
+  preferredTake: number;
+};
 
 export interface AudioResult {
   plan: AudioPlan;
   shots: RenderedShot[];
   voice: AudioTrack[];
   music: AudioTrack | null;
-}
-
-const WORDS_PER_SEC = 2.6;
-
-/** Words-per-second budget per shot, so the planner writes lines that fit. */
-function wordBudget(s: RenderedShot) {
-  return Math.max(2, Math.floor((s.durationSec - 0.3) * WORDS_PER_SEC));
 }
 
 /** Duration of a TTS clip from ElevenLabs word timestamps, else estimated from length. */
@@ -62,7 +61,7 @@ export function clipSeconds(out: any, text: string): number {
   }
   const valid = ends.filter((n) => Number.isFinite(n) && n > 0);
   if (valid.length) return Math.max(...valid);
-  return text.split(/\s+/).length / WORDS_PER_SEC + 0.3;
+  return text.split(/\s+/).length / SPOKEN_WORDS_PER_SEC + 0.3;
 }
 
 export async function makeAudio(
@@ -79,15 +78,21 @@ export async function makeAudio(
   if (budget === "draft") return null;
 
   // 1. Plan: does this film want a voice, what does it say per shot, what's the music?
-  const plan = await llmJson<AudioPlan>(tracer, {
+  const draft = await llmJson<AudioDraft>(tracer, {
     name: "audio-plan",
     effort: "medium",
     inputs: { archetype: concept.archetype, shots: shots.length },
-    system:
-      "You are the sound designer and copywriter on a short brand film. A voiceover must add something the picture and on-screen captions don't already say: a point of view, a turn, a punchline. Fewer, sharper words beat narration of what's on screen. Write music prompts like a music supervisor: genre, instrumentation, tempo, texture, how it builds. Instrumental only.",
+    system: `You write short films for the ear. Give the speaker a concrete reason to say these words to one person. Find the odd observation, small friction or turn in this particular brief. Let the image carry the explanation. Let the voice add subtext or finish the joke.
+
+Write exact words a person would say in one breath. Fragments, contractions, plain verbs and unequal sentence lengths are welcome. Use pauses and a few silent shots. Never repeat a caption, list benefits, use announcer copy, imitate a real person, invent a testimonial or include performance tags in spoken text. Avoid stock intros, tidy slogans and rhetorical filler. A small real detail should carry more weight than the brand name.
+
+For a sense of rhythm: “I wrote ‘Thursday.’ There were three Thursdays.” The first line admits something and the second changes its meaning. Use the principle for this film's own subject and voice. The two takes must have different ideas and payoffs, not two readings of the same copy.`,
     prompt: `Product: ${brief.name}. ${brief.description}
 Brand voice lines: ${research.brandVoice.join(" | ")}
 ${research.brandStyle ? `Their usual style: ${research.brandStyle}` : ""}
+Verified facts: ${research.facts.join(" | ")}
+Fresh angles: ${(research.angles ?? []).join(" | ")}
+Tropes to avoid: ${(research.overusedTropes ?? []).join(" | ")}
 
 Concept (${concept.archetype}): "${concept.title}" — ${concept.logline}
 Hook: ${concept.hook}
@@ -103,18 +108,35 @@ ${shots
 End card: ${endCardSec}s
 
 Decide:
-- voiceover: true for most formats; false only if the film is genuinely music-led (e.g. a beat built on screen) where a voice would get in the way.
+- voiceover: true when a speaker adds a specific point of view, useful tension or a payoff. Otherwise false, with takes: [].
 - voice: one of ${Object.entries(VOICES)
       .map(([k, v]) => `${k} (${v})`)
       .join("; ")}.
-- voiceDirection: delivery in a few words (pace, attitude).
-- lines: for SOME shots (not all — leave room to breathe), one line each, within that shot's max words. Lines must not repeat the on-screen copy verbatim. The last line may land on the final shot. ElevenLabs v3 audio tags like [whispers], [laughs], [sighs] are allowed sparingly.
+- takes: when voiceover is true, write two genuinely different short scripts. Describe who is speaking and why in pointOfView and the pace and attitude in voiceDirection. Use one to four short lines across the whole film. Each line must fit its shot's max words. Read each line aloud mentally and cut whatever reads like an ad headline. Leave some shots silent and land the turn before the end card.
+- preferredTake: zero-based index of the take with the more natural spoken rhythm and the stronger payoff. Use -1 for a music-led film. Give the reason in rationale.
 - music: prompt (genre, instruments, tempo, texture, build to a button ending), negative (what to avoid, e.g. "vocals, generic corporate ukulele"), bpm, energyCurve (one sentence).
 
-Return { "voiceover": boolean, "voice": string, "voiceDirection": string, "lines": [{ "shotId": string, "text": string }], "music": { "prompt": string, "negative": string, "bpm": number, "energyCurve": string }, "rationale": string }`,
+Return { "voiceover": boolean, "voice": string, "takes": [{ "pointOfView": string, "voiceDirection": string, "lines": [{ "shotId": string, "text": string }] }], "preferredTake": number, "music": { "prompt": string, "negative": string, "bpm": number, "energyCurve": string }, "rationale": string }`,
   });
-  if (!VOICES[plan.voice]) plan.voice = DEFAULT_VOICE;
-  plan.lines = plan.voiceover ? (plan.lines ?? []).filter((l) => l.text?.trim() && shots.some((s) => s.id === l.shotId)) : [];
+  const draftTakes = draft.voiceover && Array.isArray(draft.takes) ? draft.takes.slice(0, 2) : [];
+  const selected = await tracer.step(
+    "voice-copy-selection",
+    { inputs: { preferredTake: draft.preferredTake, takes: draftTakes, shotWordBudgets: shots.map((shot) => ({ id: shot.id, words: wordBudget(shot) })) } },
+    async () => selectVoiceTake(draftTakes, draft.preferredTake, shots),
+  );
+  const plan: AudioPlan = {
+    voiceover: selected.take !== null,
+    voice: draft.voice,
+    voiceDirection: selected.take?.voiceDirection ?? "",
+    lines: selected.take?.lines ?? [],
+    music: draft.music,
+    rationale: draft.voiceover && !selected.take
+      ? "No voiceover take passed the spoken copy checks. The film uses music and picture."
+      : selected.take && selected.chosenIndex !== draft.preferredTake
+        ? `Used the alternate take after copy checks. Point of view: ${selected.take.pointOfView}`
+        : draft.rationale,
+  };
+  if (!Object.hasOwn(VOICES, plan.voice)) plan.voice = DEFAULT_VOICE;
 
   // 2. Voice clips, one per line, in parallel
   const limit = pLimit(4);
