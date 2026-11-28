@@ -4,6 +4,7 @@
   "type": "module",
   "scripts": {
     "run-brief": "tsx src/run.ts",
+    "run-many": "tsx src/run-many.ts",
     "typecheck": "tsc --noEmit",
     "studio": "remotion studio remotion/index.ts"
   },
