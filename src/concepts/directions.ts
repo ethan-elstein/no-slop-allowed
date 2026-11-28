@@ -85,6 +85,7 @@ export interface Branch {
   genre?: string;
   constraint?: (typeof constraints)[number];
   antiBrief?: { trope: string | null; instruction: string };
+  actionLed?: true;
 }
 
 export function drawBranches(input: ConceptStageInput, route = routeFormats(input)): Branch[] {
@@ -109,14 +110,17 @@ export function drawBranches(input: ConceptStageInput, route = routeFormats(inpu
     "stop-motion-collage": route.assets.collageIndexes.length >= 2 ? 1.5 : 0.85,
   };
   for (let index = 0; index < count; index++) {
-    const weights = remainingFormats.map((format) =>
-      (route.preferred.includes(format) ? 2.5 : 1) * (assetWeights[format] ?? 1) / (1 + 3 * (focus.get(format) ?? 0)));
+    const actionLed = index === 0;
+    const weights = remainingFormats.map((format) => {
+      if (actionLed && (format === "macro-product-cinema" || format === "lofi-ugc")) return 0;
+      return (route.preferred.includes(format) ? 2.5 : 1) * (assetWeights[format] ?? 1) / (1 + 3 * (focus.get(format) ?? 0));
+    });
     let ticket = next() * weights.reduce((sum, weight) => sum + weight, 0);
     const chosen = weights.findIndex((weight) => (ticket -= weight) < 0);
     const [archetype] = remainingFormats.splice(chosen, 1);
     const [genre] = remainingGenres.splice(Math.floor(next() * remainingGenres.length), 1);
     const [constraint] = remainingConstraints.splice(Math.floor(next() * remainingConstraints.length), 1);
-    branches.push({ id: `seeded-${index + 1}`, archetype, genre, constraint });
+    branches.push({ id: `seeded-${index + 1}`, archetype, genre, constraint, ...(actionLed ? { actionLed } : {}) });
   }
   const tropes = (input.research.overusedTropes ?? []).map((trope) => trope.trim()).filter(Boolean);
   const contrarian = branches[1 + Math.floor(next() * count)];

@@ -45,6 +45,8 @@ For a seeded branch, write sourceBrief first: keep the original objective and cl
 
 If branch.antiBrief is present, set up the obvious category opening and explicitly replace it with the grounded alternative described in sourceBrief. When no researched trope is supplied, use an obvious advertising default as a creative foil. The replacement is what appears in the storyboard. Keep the original objective.
 
+Every pitch needs visible progression. Name what changes on screen by the end of the first two seconds and what changes at the payoff. A camera push or pan by itself does not count. Use a product action, a code-drawn state change, a graphic reveal, or deliberately different object positions across hard cuts. If branch.actionLed is true, make those changes the organising principle of the whole cut, and choose framing that lets the viewer see them. Static photos can serve as an anchor between actions.
+
 Use the supplied fresh angles to find a specific behaviour, tension or surprise. Avoid reproducing the brand's existing campaigns or the listed overused tropes. The numbered reference catalogue describes real assets. When an asset can make a beat clearer or more faithful, name its zero-based refIndex in that beat. Use only onScreen references as finished shots, and use reference-only images to guide generated frames. An attached reference shows the actual product or interface and is labelled by its refIndex.
 
 Give the opening as timed blocking focused on visible action. Use 3–5 short beats with an escalating action and a clear reveal or payoff. Mix real references, code-drawn UI, kinetic type, verified stats, grids or split screens and a few generated shots as needed. Fit the available render budget. If motion is available, place the shot that benefits most from subtle image-to-video first among generated shots. Keep its first frame readable on its own, because the image may be used if motion fails. Use a visual before-and-after cut for any change more complex than the motion pass can handle. The film must work on mute and must not depend on dialogue, lip sync or a sound cue. Set audio.voiceover to false. Put all intended copy in onScreenText. Give longer cards at least 1.2 seconds and specify a clear place for type in visualLanguage. Rewrite stock phrasing such as “not just X, it's Y”, “redefine” and “seamless” as concrete action. Keep durationSec an integer from 12 to 25, including the end card. Use the brief's aspect ratio when supported.
@@ -165,23 +167,24 @@ export function fallbackPitch(input: ConceptStageInput, facts: string[]): Concep
   const factsUsed = facts.slice(0, 2);
   const firstDetail = factsUsed[0] || input.brief.description.split(/\r?\n/).find((line) => line.trim());
   const referenceIndex = input.research.references?.findIndex(({ onScreen }) => onScreen) ?? -1;
-  const reference = referenceIndex >= 0
-    ? `Crop into a recognisable detail of on-screen reference ${referenceIndex}, then pull back.`
-    : "Open mid-action on a tight crop of one verified product detail or a specific use case from the brief.";
+  const reveal = referenceIndex >= 0
+    ? `Cut to a split scene with on-screen reference ${referenceIndex} and a short line naming the visible detail.`
+    : "Cut to a contrasting background and complete the thought with a second typeset line.";
   const aspectRatio = input.brief.raw.match(/\b(9:16|16:9|1:1|4:5)\b/)?.[1] as Concept["aspectRatio"] | undefined;
   return {
     id: "fallback",
     archetype: "kinetic-typography",
     title: `${product} in detail`,
     logline: firstDetail || `A short graphic introduction to ${product}.`,
-    hook: `0–2s: ${reference}`,
+    hook: `0–2s: Animate a short phrase about this detail into view word by word: ${firstDetail || product}.`,
     beats: [
-      reference,
+      "Type the first phrase in two beats, with the second beat changing the meaning of the first.",
+      reveal,
       ...factsUsed.map((fact) => `Use the edit to isolate this verified detail: ${fact}`),
       `Hold the full ${product} name long enough to read.`,
       ...(factsUsed.length === 0 ? ["End on one quiet beat."] : []),
     ],
-    visualLanguage: "A tight graphic crop, a flat contrasting background and separate, high-contrast typesetting.",
+    visualLanguage: "Stagger the type, then hard cut to a different palette role at the reveal. Keep any reference image in a stable split composition.",
     audio: { voiceover: false, music: "None", sfx: "One dry click to punctuate the first cut." },
     onScreenText: [product],
     factsUsed,

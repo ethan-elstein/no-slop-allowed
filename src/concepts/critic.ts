@@ -21,6 +21,7 @@ const scoreFields = Object.fromEntries(criteria.map((criterion) => [criterion, {
 const reviewFields = {
   conceptId: { type: "string" },
   ...scoreFields,
+  visualProgression: { type: "boolean" },
   swipeAtSec: { type: ["number", "null"] },
   swipeReason: { type: "string" },
   notes: { type: "string" },
@@ -34,7 +35,7 @@ export const criticSchema = {
       items: {
         type: "object",
         properties: reviewFields,
-        required: ["conceptId", ...criteria, "swipeAtSec", "swipeReason", "notes"],
+        required: ["conceptId", ...criteria, "visualProgression", "swipeAtSec", "swipeReason", "notes"],
         additionalProperties: false,
       },
     },
@@ -48,6 +49,8 @@ export const criticSystem = `You are an independent film editor deciding what to
 Judge each opening as a tired viewer scrolling on mute at 1 a.m. If they would swipe in the first 2.5 seconds, estimate when and why. Otherwise use null and say what keeps them watching. Then check what makes the film specific to the product, whether it repeats the listed tropes, whether it uses the available verified references accurately, and whether its essential actions fit the production budget. The renderer can combine real images, code-drawn scenes and generated frames. Allow subtle motion where the budget has an image-to-video slot, and check that the idea still works if that shot stays a still.
 
 Return one review per candidate. Use integer scores 0–10, where 5 is adequate and 9 is rare. Hook is immediate visual curiosity. Specificity is product truth used in the action. Surprise is a memorable turn. Feasibility is what can be made in the stated production budget. Give a higher feasibility score when a UI or collage beat uses appropriate on-screen reference indexes, or when it specifies a workable code or stills treatment with the assets available. Lower it when a key action depends on a missing or reference-only asset. Brief fit is the objective and factual accuracy. Set briefFit to 2 or lower for unsupported claims or fabricated demos. Apply each formatCheck to the described timings and framing. Limit swipeReason and notes to one short sentence each, focusing notes on the strongest objection or fix.
+
+Set visualProgression to true when the viewer can point to an action, reveal or change of state that drives the film. Set it to false for a sequence of mostly passive pictures whose only movement is camera pans or zooms, even if the product is identifiable. Motion is not a requirement for every shot.
 
 ${ANTI_SLOP}`;
 
@@ -80,7 +83,7 @@ function detectCliches(concept: Concept): string[] {
   ].map(([label]) => label);
 }
 
-type Review = Omit<ConceptScore, "total"> & { swipeAtSec: number | null; swipeReason: string };
+type Review = Omit<ConceptScore, "total"> & { visualProgression: boolean; swipeAtSec: number | null; swipeReason: string };
 
 function score(concept: Concept, review: Review): ConceptScore {
   const flags = detectCliches(concept);
@@ -113,12 +116,13 @@ export function parseReviews(value: unknown, candidates: Concept[]) {
     const id = String.fromCharCode(65 + index);
     const review = reviews.find((entry) => entry?.conceptId === id);
     if (!review || !criteria.every((key) => Number.isInteger(review[key]) && review[key] >= 0 && review[key] <= 10)
+      || typeof review.visualProgression !== "boolean"
       || (review.swipeAtSec !== null && (typeof review.swipeAtSec !== "number"
         || !Number.isFinite(review.swipeAtSec) || review.swipeAtSec < 0 || review.swipeAtSec > 2.5))
       || typeof review.notes !== "string" || typeof review.swipeReason !== "string") {
       throw new Error(`Critic returned an invalid review for pitch ${id}`);
     }
-    return { ...review, score: score(candidate, review) };
+    return { ...review, conceptId: candidate.id, score: score(candidate, review) };
   });
 }
 
@@ -131,6 +135,7 @@ export function provisionalScore(concept: Concept, reason: string): ConceptScore
     feasibility: 5,
     briefFit: 5,
     notes: reason,
+    visualProgression: true,
     swipeAtSec: null,
     swipeReason: "",
   });

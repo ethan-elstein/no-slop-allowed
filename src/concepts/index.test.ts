@@ -119,6 +119,8 @@ test("a seed replays distinct genre, format and constraint draws", () => {
     assert.equal(new Set(first.slice(1).map((branch) => branch[key])).size, 3);
   }
   assert.equal(first.filter(({ antiBrief }) => antiBrief).length, 1);
+  assert.equal(first[1].actionLed, true);
+  assert.ok(first[1].archetype !== "macro-product-cinema" && first[1].archetype !== "lofi-ugc");
   assert.equal(first.find(({ antiBrief }) => antiBrief)?.antiBrief?.trope, null);
   input.research.overusedTropes = ["Calendar montage"];
   assert.equal(drawBranches(input).find(({ antiBrief }) => antiBrief)?.antiBrief?.trope, "Calendar montage");
@@ -131,8 +133,9 @@ test("format routing cites brief evidence while preserving format variety", () =
     id: "software", preferred: ["ui-demo", "kinetic-typography", "micro-story"], cues: ["ai notepad"],
     assets: { count: 0, uiIndexes: [], collageIndexes: [] },
   });
-  const draws = Array.from({ length: 256 }, (_, seed) => drawBranches({ ...input, seed })[1].archetype);
-  assert.equal(new Set(draws).size, Object.keys(formats).length);
+  const runs = Array.from({ length: 256 }, (_, seed) => drawBranches({ ...input, seed }));
+  const draws = runs.map((branches) => branches[1].archetype);
+  assert.equal(new Set(runs.flatMap((branches) => branches.slice(1).map(({ archetype }) => archetype))).size, Object.keys(formats).length);
   const preferredCount = draws.filter((archetype) => archetype && route.preferred.includes(archetype)).length;
   assert.ok(preferredCount > draws.length / 2);
   input.research.references = [
@@ -226,6 +229,7 @@ test("pitches overlap and one failed branch does not prevent selection", { timeo
       surprise: [10, 6, 8][index],
       feasibility: [10, 6, 8][index],
       briefFit: [10, 6, 2][index],
+      visualProgression: true,
       swipeAtSec: conceptId === "A" ? 1.4 : null,
       swipeReason: conceptId === "A" ? "The opening has no change." : "A specific detail pulls focus.",
       notes: "The last beat resolves the handover.",
@@ -288,13 +292,32 @@ test("a successful blind judge can eliminate every generic pitch", async (t) => 
       conceptId, verdict: "unclear", advertisedThing: "Unclear", evidence: "The scene has no specific action.",
     })) });
     return modelResponse({ reviews: ["A", "B"].map((conceptId) => ({
-      conceptId, hook: 8, specificity: 8, surprise: 8, feasibility: 8, briefFit: 8,
+      conceptId, hook: 8, specificity: 8, surprise: 8, feasibility: 8, briefFit: 8, visualProgression: true,
       swipeAtSec: null, swipeReason: "The opening is clean.", notes: "A tight ending.",
     })) });
   };
   const result = await selectConcept(input);
   assert.equal(result.chosen.id, "fallback");
   assert.match(result.rationale, /blind visual test/);
+});
+
+test("the critic excludes static zoom-only pitches even when their scores are higher", async (t) => {
+  const { input } = fixture("fast");
+  setKey(t, "mock-key-for-tests");
+  mockRequest = (init) => {
+    const { prompt } = bodyOf(init);
+    if (prompt.branch) return modelResponse(examplePitch(prompt.branch));
+    if (prompt.storyboards) return modelResponse({ reviews: ["A", "B"].map((conceptId) => ({
+      conceptId, verdict: "clear", advertisedThing: "Meeting notes app", evidence: "A note turns into a task.",
+    })) });
+    return modelResponse({ reviews: ["A", "B"].map((conceptId, index) => ({
+      conceptId, hook: 9 - index, specificity: 8, surprise: 8, feasibility: 8, briefFit: 8,
+      visualProgression: index === 1, swipeAtSec: null, swipeReason: "Clear framing.", notes: "Readable payoff.",
+    })) });
+  };
+  const result = await selectConcept(input);
+  assert.ok(result.scores[0].total > result.scores[1].total);
+  assert.equal(result.chosen.id, "seeded-1");
 });
 
 test("fast budget uses two pitches and retains a candidate if the critic fails", async (t) => {
