@@ -56,7 +56,9 @@ ${SCENE_GUIDE}
 Write 5-9 shots whose durations sum to ${target} seconds (each 1-4s; faster cuts for energy), then a ${endCardSec}s typographic end card.
 - At most ${genCap} "gen" shots. ${refs.some((r) => r.onScreen) ? "Use the real on-screen reference images where they fit." : "There are no on-screen reference images, so lean on type/stat/ui scenes and gen."}
 - Shot 1 delivers the hook. Never open on a logo or a title card.
-- Captions are optional, max 6 words, and never repeat what the image or scene already says.
+- Overlay captions must not cover the picture. On image scenes (gen, photo, grid, ui) use a caption on at most one in three shots, max 4 words, and never "center": put it "top" or "bottom", wherever the frame is empty, so the product and subject stay fully visible. Never repeat what the image already says.
+- Any beat that needs more words goes in a "type", "stat" or "split" scene instead of on top of an image.
+- When a "gen" shot carries a caption, its imagePrompt must leave clean negative space there (e.g. "subject in the lower two-thirds, plain empty upper third" for a top caption).
 - refIndexes must be valid indexes into the reference list above.
 - Vary "background" across shots for rhythm (use at least two different roles), and don't repeat the same scene kind more than twice in a row.
 
@@ -88,7 +90,13 @@ Return:
       motion: MOTIONS.includes(s.motion) ? s.motion : "push-in",
       background: BGS.includes(s.background) ? s.background : "brand",
       caption: s.caption ? String(s.caption).trim() : null,
-      captionPosition: ["top", "center", "bottom"].includes(s.captionPosition) ? s.captionPosition : "bottom",
+      // Captions never sit in the middle of an image; type-led scenes may centre.
+      captionPosition:
+        s.captionPosition === "top" || s.captionPosition === "bottom"
+          ? s.captionPosition
+          : s.captionPosition === "center" && !["gen", "photo", "grid", "ui"].includes(kind)
+            ? "center"
+            : "bottom",
       lines: s.lines ?? (kind === "type" && s.caption ? [s.caption] : undefined),
     };
   });

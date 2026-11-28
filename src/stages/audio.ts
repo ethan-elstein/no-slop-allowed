@@ -7,29 +7,22 @@ import { MODELS } from "../models.js";
 import type { AudioTrack, RenderedShot } from "../types.js";
 import { download, errMsg } from "../util.js";
 
-/** ElevenLabs v3 preset voices, with a hint the planner can choose from. */
+/**
+ * ElevenLabs v3 preset voices the planner may use. Deliberately limited to the
+ * less-heard presets: the popular ones (Rachel, Adam, Brian, Liam, Jessica,
+ * Matilda, Sarah) and the ubiquitous "warm narrator" voices (George, Daniel,
+ * Charlotte, Aria) are what people recognise as "the AI voice", so they're out.
+ */
 const VOICES: Record<string, string> = {
-  Aria: "female, warm, expressive, mid-30s",
-  Sarah: "female, soft, reassuring",
-  Laura: "female, upbeat, quirky",
-  Charlotte: "female, smooth, slightly British, confident",
-  Alice: "female, British, clear, newsreader",
-  Matilda: "female, friendly, warm",
-  Jessica: "female, young, playful, conversational",
-  Lily: "female, British, raspy, intimate",
-  Roger: "male, laid-back, casual, resonant",
-  Charlie: "male, Australian, natural, conversational",
-  George: "male, British, warm storyteller",
-  Callum: "male, intense, husky, gritty",
   River: "non-binary, calm, neutral, informative",
-  Liam: "male, young, energetic, articulate",
-  Will: "male, friendly, chill, optimistic",
-  Eric: "male, smooth, trustworthy, classy",
-  Chris: "male, natural, down-to-earth, casual",
-  Brian: "male, deep, resonant, comforting",
-  Daniel: "male, British, authoritative, broadcaster",
+  Lily: "female, British, raspy, intimate",
+  Callum: "male, intense, husky, gritty",
   Bill: "male, older, wise, mature",
+  Chris: "male, natural, down-to-earth, casual",
+  Laura: "female, upbeat, quirky",
+  Alice: "female, British, clear",
 };
+const DEFAULT_VOICE = "River";
 
 export interface AudioPlan {
   voiceover: boolean;
@@ -120,7 +113,7 @@ Decide:
 
 Return { "voiceover": boolean, "voice": string, "voiceDirection": string, "lines": [{ "shotId": string, "text": string }], "music": { "prompt": string, "negative": string, "bpm": number, "energyCurve": string }, "rationale": string }`,
   });
-  if (!VOICES[plan.voice]) plan.voice = "George";
+  if (!VOICES[plan.voice]) plan.voice = DEFAULT_VOICE;
   plan.lines = plan.voiceover ? (plan.lines ?? []).filter((l) => l.text?.trim() && shots.some((s) => s.id === l.shotId)) : [];
 
   // 2. Voice clips, one per line, in parallel
