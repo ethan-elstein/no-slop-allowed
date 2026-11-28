@@ -27,6 +27,8 @@ export const MODELS = {
   transition: "kling/v4/image-to-video",
   /** Voiceover, $0.10 / 1k characters (returns word timestamps) */
   tts: "fal-ai/elevenlabs/tts/eleven-v3",
+  /** Faster fallback voice (~5s normal), used when v3 stalls. Same input shape with timestamps. */
+  ttsFallback: "fal-ai/elevenlabs/tts/turbo-v2.5",
   /** Music bed on fast/standard, $0.02 per track */
   music: "fal-ai/stable-audio-3/small/music/text-to-audio",
   /** Music bed on premium, $0.60 / min */
