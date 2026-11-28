@@ -51,17 +51,17 @@ async function animate(
   seconds: number,
   premium: boolean,
 ): Promise<{ url: string; model: string } | null> {
-  const cheapWait = waitCap(180_000, 150_000);
+  const cheapWait = waitCap(90_000, 60_000);
   // Every racer must handle its own failure: if the other one answers first, an unhandled
   // rejection here would crash the whole run (this is what killed all three paid runs).
   const settle = <T,>(p: Promise<T>): Promise<T | null> => p.catch(() => null);
   const cheap = settle(requestClip(tracer, name, imageUrl, prompt, seconds, false, cheapWait).then((url) => ({ url, model: MODELS.imageToVideoCheap })));
   if (!premium) return within(cheap, cheapWait).then((r) => r ?? null);
-  const klingWait = waitCap(240_000, 150_000);
+  const klingWait = waitCap(90_000, 60_000);
   const kling = settle(requestClip(tracer, name, imageUrl, prompt, seconds, true, klingWait).then((url) => ({ url, model: MODELS.imageToVideo })));
   const best = await within(kling, klingWait);
   if (best) return best;
-  return within(cheap, Math.max(5_000, waitCap(60_000, 120_000))).then((r) => r ?? null);
+  return within(cheap, Math.max(5_000, waitCap(30_000, 60_000))).then((r) => r ?? null);
 }
 
 /**
@@ -79,7 +79,8 @@ export async function makeMotion(
   tracer: Tracer,
   fallbacks: string[],
 ): Promise<RenderedShot[]> {
-  if (budget === "draft") return shots;
+  // Off by default: video generation was taking 200s+ per clip under fal load (measured).
+  if (budget === "draft" || process.env.NSA_MOTION !== "1") return shots;
   const premium = budget === "premium";
 
   // One continuous take

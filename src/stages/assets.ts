@@ -61,7 +61,8 @@ function framePrompt(ctx: Ctx, shot: Shot, withRefs: number) {
 
 /** FLUX frame: klein on fast/standard, flux-3 on premium; reference-conditioned when refs exist. */
 async function genFlux(ctx: Ctx, shot: Shot, refUrls: string[], suffix = ""): Promise<GenFrame> {
-  const premium = ctx.budget === "premium";
+  // Lightweight frames: klein is the only image model fast enough under current fal load (~5s).
+  const premium = false;
   const prompt = framePrompt(ctx, shot, refUrls.length);
   const model = refUrls.length
     ? premium
@@ -238,7 +239,7 @@ export async function makeAssets(
         try {
           const refUrls = await Promise.all(shown.slice(0, 4).map((i) => falUpload(refs[i].path)));
           let frame: GenFrame;
-          if (shot.id === openingId) {
+          if (shot.id === openingId && process.env.NSA_OPENING_AB === "1") {
             const r = await tracer.step(
               "opening-compare",
               { inputs: { shot: shot.id, contenders: ["flux", "nano-banana-2"], references: refUrls.length, judge: MODELS.judge } },

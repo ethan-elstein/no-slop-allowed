@@ -203,17 +203,16 @@ Return { "voiceover": boolean, "voice": string, "takes": [{ "pointOfView": strin
     plan.lines.map((line) =>
       limit(async () => {
         try {
-          // Measured normal latency is ~3s; a call that takes longer is stuck, so cap it and fall
-          // back to the faster turbo model rather than waiting minutes (seen under fal load).
+          // Turbo first (~2s measured); if it stalls, fall back to v3. Each call is capped at 30s.
           const input = { text: line.text, voice: plan.voice, stability: 0.5, timestamps: true, output_format: "mp3_44100_128" };
           let out: { audio?: { url: string }; timestamps?: unknown };
           try {
-            out = await falRun(tracer, `vo-${line.shotId}`, MODELS.tts, input, { timeoutMs: 45_000, tries: 2, meta: { voiceDirection: plan.voiceDirection } });
+            out = await falRun(tracer, `vo-${line.shotId}`, MODELS.ttsFallback, input, { timeoutMs: 30_000, tries: 2, meta: { voiceDirection: plan.voiceDirection } });
           } catch (err) {
-            fallbacks.push(`vo-${line.shotId}: ${errMsg(err)}; retried on ${MODELS.ttsFallback}`);
-            // turbo-v2.5 has no output_format field (its schema rejects it), so send only what it accepts
-            const { output_format: _fmt, ...turboInput } = input;
-            out = await falRun(tracer, `vo-${line.shotId}-turbo`, MODELS.ttsFallback, turboInput, { timeoutMs: 45_000, tries: 1, meta: { voiceDirection: plan.voiceDirection } });
+            fallbacks.push(`vo-${line.shotId}: ${errMsg(err)}; retried on v3`);
+            // v3 fallback (turbo sends no output_format, so the fallback sends the same input to v3)
+            const turboInput = input;
+            out = await falRun(tracer, `vo-${line.shotId}-v3`, MODELS.tts, input, { timeoutMs: 30_000, tries: 1, meta: { voiceDirection: plan.voiceDirection } });
           }
           if (!out.audio?.url) throw new Error("no audio returned");
           const file = join("audio", `vo-${line.shotId}.mp3`);
@@ -239,7 +238,7 @@ Return { "voiceover": boolean, "voice": string, "takes": [{ "pointOfView": strin
   // 4. Music bed for the whole film
   let music: AudioTrack | null = null;
   try {
-    const premium = budget === "premium";
+    const premium = false; // lightweight: Stable Audio on every budget (ElevenLabs Music was slower under load)
     const prompt = `${plan.music.prompt}. Around ${plan.music.bpm} BPM. ${plan.music.energyCurve}. Starts immediately on beat one at full energy, no intro, no fade-in; tight and punchy. Instrumental.`;
     const out = premium
       ? await falRun<{ audio?: { url: string } }>(tracer, "music", MODELS.musicPremium, {
