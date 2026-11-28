@@ -51,7 +51,7 @@ export function selectVoiceTake(takes: VoiceTake[], preferredTake: number, shots
     const lines = Array.isArray(take?.lines) ? take.lines : [];
     if (typeof take?.pointOfView !== "string" || !take.pointOfView.trim()) reasons.push("missing speaker point of view");
     if (typeof take?.voiceDirection !== "string" || !take.voiceDirection.trim()) reasons.push("missing delivery direction");
-    if (!lines.length || lines.length > 4) reasons.push("expected one to four spoken lines");
+    if (!lines.length || lines.length > 6) reasons.push("expected one to six spoken lines"); // dense packs ask for 3–5
     for (const line of lines) {
       const shot = shotById.get(line?.shotId)?.shot;
       const text = typeof line?.text === "string" ? line.text.trim() : "";

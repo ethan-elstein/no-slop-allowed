@@ -4,6 +4,7 @@ import { criticPrompt, criticSchema, criticSystem, parseReviews, provisionalScor
 import { drawBranches, formatChecks, routeFormats } from "./directions.js";
 import { ask } from "./model.js";
 import { fallbackPitch, parsePitch, pickPitchReference, pitchPrompt, pitchSchema, pitchSystem, sourceFacts } from "./pitch.js";
+import { rng } from "../util.js";
 
 function describeError(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -14,6 +15,52 @@ function selectFallback(input: ConceptStageInput, facts: string[], reason: strin
     concept: fallbackPitch(input, facts),
     reason,
   }));
+}
+
+/**
+ * Variety across runs of the same brief: formats this brief used in its last two
+ * runs lose 4 points, then the winner is drawn (seeded) from pitches within 5 points
+ * of the best, weighted by score. Strong pitches still win most of the time; the
+ * same brief no longer converges on one "obvious" format.
+ */
+export function sampleWinner(
+  eligible: ConceptScore[],
+  candidates: Concept[],
+  history: ConceptStageInput["history"],
+  seed: number,
+) {
+  const recent = new Set(history.slice(0, 2).map((h) => h.archetype));
+  const adjusted = eligible.map((s) => {
+    const arch = candidates.find((c) => c.id === s.conceptId)?.archetype;
+    const penalty = arch && recent.has(arch) ? 4 : 0;
+    return { s, arch, penalty, adj: s.total - penalty };
+  });
+  const best = Math.max(...adjusted.map((a) => a.adj));
+  const pool = adjusted.filter((a) => a.adj >= best - 5);
+  const weights = pool.map((a) => Math.exp((a.adj - best) / 2));
+  const sum = weights.reduce((x, y) => x + y, 0);
+  let r = rng(seed + 4242)() * sum;
+  let chosen = pool[0];
+  for (let i = 0; i < pool.length; i++) {
+    r -= weights[i];
+    if (r <= 0) {
+      chosen = pool[i];
+      break;
+    }
+  }
+  const log = {
+    recentFormats: [...recent],
+    pool: pool.map((a, i) => ({ id: a.s.conceptId, archetype: a.arch, score: a.s.total, penalty: a.penalty, weight: Math.round((weights[i] / sum) * 100) / 100 })),
+    chosen: chosen.s.conceptId,
+  };
+  const top = [...adjusted].sort((a, b) => b.adj - a.adj)[0];
+  const note =
+    chosen.s.conceptId === eligible[0]?.conceptId
+      ? "top-ranked"
+      : chosen.s.conceptId === top.s.conceptId
+        ? `ranked first after a −4 repeat-format penalty on ${[...recent].join("/")}`
+        : `drawn from the near-top pool (p=${log.pool.find((p) => p.id === chosen.s.conceptId)?.weight})`;
+  return { winner: chosen.s, note, log };
 }
 
 function rank(left: ConceptScore, right: ConceptScore): number {
@@ -135,13 +182,14 @@ export const selectConcept: SelectConcept = async (input) => {
       unclearBrandIds: [...unclearBrandIds], staticIds: [...staticIds], eligibleIds: eligible.map(({ conceptId }) => conceptId),
     } },
     async () => {
-      const winner = eligible[0];
+      const pick = sampleWinner(eligible, candidates, history, seed);
+      const winner = pick.winner;
       const chosen = candidates.find(({ id }) => id === winner.conceptId)!;
-      const runnerUp = eligible[1];
+      const runnerUp = eligible.find((s) => s.conceptId !== winner.conceptId);
       const rationale = chosen.id === "fallback"
         ? `${reason} Selected a brief-specific graphic treatment.`
-        : `Selected “${chosen.title}” (${winner.total}/50${runnerUp ? `, next eligible pitch ${runnerUp.total}/50` : ""}). ${winner.notes}`;
-      return { chosen, candidates, scores, rationale };
+        : `Selected “${chosen.title}” (${winner.total}/50${runnerUp ? `, next eligible pitch ${runnerUp.total}/50` : ""}; ${pick.note}). ${winner.notes}`;
+      return { chosen, candidates, scores, rationale, selection: pick.log };
     },
   );
 };

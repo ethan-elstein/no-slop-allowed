@@ -90,7 +90,7 @@ export interface ConceptStageInput {
   seed: number;
   budget: Budget;
   /** Archetypes used by earlier runs of this brief, most recent first */
-  history: { runId: string; archetype: ArchetypeId; title: string }[];
+  history: { runId: string; archetype: ArchetypeId; title: string; style?: string }[];
   /** Directory for any files the concept stage wants to keep */
   workDir: string;
   tracer: Tracer;
@@ -146,6 +146,8 @@ export interface ConceptStageOutput {
   scores: ConceptScore[];
   /** Why the winner won, in plain language (goes into the trace and SUBMISSION) */
   rationale: string;
+  /** How the winner was drawn (repeat-format penalties, sampling pool), for the trace */
+  selection?: unknown;
 }
 
 // ---------- Tracing ----------

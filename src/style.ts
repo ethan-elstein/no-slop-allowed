@@ -370,11 +370,76 @@ const PACKS: Record<ArchetypeId, [Variant, Variant]> = {
   ],
 };
 
-/** Pick one of the two variants for this format by seed. */
-export function pickStyle(archetype: ArchetypeId, seed: number): StylePack {
+/** Close relatives a look can swap to, so a repeated format still varies. */
+const DISPLAY_ALTS: Partial<Record<FontKey, FontKey[]>> = {
+  anton: ["bebas", "archivoBlack", "oswald"],
+  bebas: ["anton", "oswald"],
+  oswald: ["bebas", "anton"],
+  archivoBlack: ["anton", "syne"],
+  playfair: ["fraunces", "dmSerif"],
+  fraunces: ["playfair", "dmSerif"],
+  dmSerif: ["playfair", "instrumentSerif"],
+  instrumentSerif: ["dmSerif", "fraunces"],
+  spaceGrotesk: ["bricolage", "syne"],
+  syne: ["bricolage", "spaceGrotesk"],
+  montserrat: ["bricolage", "inter"],
+  marker: ["caveat", "archivoBlack"],
+  caveat: ["marker"],
+  plexMono: ["spaceMono", "courier"],
+};
+const CAPTION_ALTS: Record<StylePack["caption"], StylePack["caption"][]> = {
+  subtitle: ["lowerThird"],
+  lowerThird: ["subtitle", "chip"],
+  chip: ["lowerThird", "sticker"],
+  sticker: ["chip"],
+  tiktok: ["sticker", "chip"],
+};
+const LAYOUT_ALTS: Record<StylePack["typeLayout"], StylePack["typeLayout"][]> = {
+  stack: ["crop"],
+  crop: ["stack"],
+  typewriter: ["stack"],
+  ransom: ["crop"],
+};
+const GRADE_ALTS: Record<StylePack["grade"], StylePack["grade"][]> = {
+  none: ["grain"],
+  grain: ["none", "warm"],
+  warm: ["grain"],
+  bw: ["duotone", "grain"],
+  duotone: ["bw"],
+  paper: ["grain"],
+};
+
+/**
+ * Pick a look for this format: one of its two variants (avoiding the one this brief
+ * got last time), then seeded small swaps (font, captions, type layout, grade) so the
+ * same brief and format still come out different run to run.
+ */
+export function pickStyle(archetype: ArchetypeId, seed: number, recentStyles: string[] = []): StylePack {
   const pair = PACKS[archetype] ?? PACKS["kinetic-typography"];
-  const v = pair[rng(seed + 7)() < 0.5 ? 0 : 1];
-  return { ...v, archetype };
+  const r = rng(seed + 7);
+  let idx = r() < 0.5 ? 0 : 1;
+  const key = (i: number) => `${archetype}/${pair[i].id}`;
+  if (recentStyles.some((s) => s.startsWith(key(idx))) && !recentStyles.some((s) => s.startsWith(key(1 - idx)))) idx = 1 - idx;
+  const v: Variant = { ...pair[idx] };
+  const swaps: string[] = [];
+  const pick = <T,>(xs: T[]) => xs[Math.floor(r() * xs.length)];
+  if (r() < 0.4 && DISPLAY_ALTS[v.display]) {
+    v.display = pick(DISPLAY_ALTS[v.display]!);
+    swaps.push(`font:${v.display}`);
+  }
+  if (r() < 0.35) {
+    v.caption = pick(CAPTION_ALTS[v.caption]);
+    swaps.push(`captions:${v.caption}`);
+  }
+  if (r() < 0.3) {
+    v.typeLayout = pick(LAYOUT_ALTS[v.typeLayout]);
+    swaps.push(`type:${v.typeLayout}`);
+  }
+  if (r() < 0.3) {
+    v.grade = pick(GRADE_ALTS[v.grade]);
+    swaps.push(`grade:${v.grade}`);
+  }
+  return { ...v, id: swaps.length ? `${v.id}+${swaps.join(",")}` : v.id, archetype };
 }
 
 /** The shot-list writer's brief for this pack. */

@@ -29,7 +29,7 @@ const DIMENSIONS = {
   "4:5": [1080, 1350],
 } as const;
 
-type History = Record<string, { runId: string; archetype: ArchetypeId; title: string }[]>;
+type History = Record<string, { runId: string; archetype: ArchetypeId; title: string; style?: string }[]>;
 const HISTORY_FILE = resolve("outputs/.history.json");
 
 async function loadHistory(): Promise<History> {
@@ -95,7 +95,11 @@ async function main() {
     tracer.note("concept", conceptOut);
     log(`concept: [${concept.archetype}] "${concept.title}" — ${concept.logline}`);
 
-    const style = pickStyle(concept.archetype, seed);
+    const style = pickStyle(
+      concept.archetype,
+      seed,
+      (history[brief.slug] ?? []).slice(0, 2).map((h) => `${h.archetype}/${h.style ?? ""}`),
+    );
     tracer.note("style", style);
     log(`style: ${style.archetype}/${style.id} (${style.display} + ${style.text}, ${style.caption} captions, ${style.typeLayout} type, ${style.grade} grade, shots ${style.shotSec.join("–")}s)`);
 
@@ -230,7 +234,7 @@ async function main() {
     tracer.finish("ok", `outputs/${brief.slug}/final.mp4`);
     await copyFile(join(workDir, "traces.json"), join(outDir, "traces.json"));
 
-    history[brief.slug] = [{ runId, archetype: concept.archetype, title: concept.title }, ...(history[brief.slug] ?? [])];
+    history[brief.slug] = [{ runId, archetype: concept.archetype, title: concept.title, style: style.id }, ...(history[brief.slug] ?? [])];
     await writeFile(HISTORY_FILE, JSON.stringify(history, null, 2));
     log(
       `done → outputs/${brief.slug}/final.mp4 · est. cost $${cost.total_usd.toFixed(3)} (fal $${cost.fal_usd.toFixed(3)}, Claude $${cost.anthropic_usd.toFixed(3)})`,
