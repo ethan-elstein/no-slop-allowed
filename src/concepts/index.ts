@@ -37,10 +37,12 @@ export const selectConcept: SelectConcept = async (input) => {
   );
 
   const candidates: Concept[] = [];
+  const categoryLabels = new Set<string>();
   let scores: ConceptScore[] = [];
   let reason = "No valid model pitch was returned.";
   let criticAvailable = false;
   let unclearBrandIds = new Set<string>();
+  let staticIds = new Set<string>();
   let brandTestError: string | undefined;
 
   if (process.env.ANTHROPIC_API_KEY?.trim()) {
@@ -61,11 +63,13 @@ export const selectConcept: SelectConcept = async (input) => {
       if (result.status === "rejected") {
         return [{ branch: branches[index].id, reason: describeError(result.reason) }];
       }
-      candidates.push(result.value);
+      candidates.push(result.value.concept);
+      for (const label of result.value.categoryLabels) categoryLabels.add(label);
       return [];
     });
     await tracer.step("concept-pitch-results", { inputs: { seed } }, async () => ({
       candidates: candidates.map(({ id }) => id),
+      categoryLabels: [...categoryLabels],
       failures,
     }));
 
@@ -79,13 +83,14 @@ export const selectConcept: SelectConcept = async (input) => {
         }, (value) => parseReviews(value, candidates)),
         ask({
           tracer, name: "concept-redacted-brand-test", model: criticModel, maxTokens: 1800,
-          system: brandTestSystem, prompt: brandTestPrompt(brief, candidates), schema: brandTestSchema,
+          system: brandTestSystem, prompt: brandTestPrompt(brief, candidates, [...categoryLabels]), schema: brandTestSchema,
           meta: { candidateOrder },
         }, (value) => parseBrandReviews(value, candidates)),
       ]);
 
       if (editor.status === "fulfilled") {
         scores = editor.value.map(({ score }) => score);
+        staticIds = new Set(editor.value.filter(({ visualProgression }) => !visualProgression).map(({ conceptId }) => conceptId));
         criticAvailable = true;
         reason = "The critic flagged factual or brief-fit issues with every pitch.";
       } else {
@@ -110,10 +115,12 @@ export const selectConcept: SelectConcept = async (input) => {
     reason = "ANTHROPIC_API_KEY was unavailable, so model pitches were skipped.";
   }
 
-  let eligible = scores.filter((score) => !criticAvailable || score.briefFit > 2).sort(rank);
-  const identifiable = eligible.filter(({ conceptId }) => !unclearBrandIds.has(conceptId));
-  if (identifiable.length) eligible = identifiable;
+  const briefFit = scores.filter((score) => !criticAvailable || score.briefFit > 2);
+  const identifiable = briefFit.filter(({ conceptId }) => !unclearBrandIds.has(conceptId));
+  const eligible = identifiable.filter(({ conceptId }) => !staticIds.has(conceptId)).sort(rank);
   if (!eligible.length) {
+    if (identifiable.length) reason = "The identifiable pitches relied on static pictures or camera-only movement.";
+    else if (briefFit.length) reason = "The blind visual test could not identify the product in any eligible pitch.";
     const fallback = await selectFallback(input, facts, reason);
     candidates.push(fallback.concept);
     const score = provisionalScore(fallback.concept, reason);
@@ -125,7 +132,7 @@ export const selectConcept: SelectConcept = async (input) => {
     "concept-selection",
     { inputs: {
       candidateIds: candidates.map(({ id }) => id), criticAvailable, brandTestError,
-      unclearBrandIds: [...unclearBrandIds], eligibleIds: eligible.map(({ conceptId }) => conceptId),
+      unclearBrandIds: [...unclearBrandIds], staticIds: [...staticIds], eligibleIds: eligible.map(({ conceptId }) => conceptId),
     } },
     async () => {
       const winner = eligible[0];

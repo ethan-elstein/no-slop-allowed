@@ -3,14 +3,14 @@ import type { ArchetypeId, ConceptStageInput } from "../contracts.js";
 import { rng } from "../util.js";
 
 export const formats: Record<ArchetypeId, string> = {
-  "macro-product-cinema": "Tactile close-ups with one readable subject and achievable camera moves. Consider an object-only sequence, with material detail or a mechanism carrying the action.",
-  "kinetic-typography": "Use an edit driven by type, graphic rhythm and one visual idea.",
-  "micro-story": "One character or recurring object, a three-beat story and one change.",
-  "ui-demo": "Stage one verifiable workflow or interaction with simple UI-inspired shapes and separately typeset copy. Show a verified outcome without inventing an actual product screen.",
-  "surreal-metaphor": "Build the film around a visual impossibility with a literal product reveal.",
-  "lofi-ugc": "Use a plausible fixed or handheld camera and a specific everyday situation. Consider found footage framing from a shop camera, camcorder, or phone.",
-  "stop-motion-collage": "Stage simple objects or cut-outs in a stepped, physical rhythm. Choose one material such as risograph ink, torn paper, or clay, and describe a sequence buildable from cohesive stills.",
-  "music-video": "Let repeated framing or movement establish a rhythm and make the payoff clear on mute.",
+  "macro-product-cinema": "Start on an extreme crop of a verified material or mechanism. Pull back or cut to a real photo and type split that tells the viewer what they were seeing.",
+  "kinetic-typography": "Stage a staggered reveal of short lines and give one decisive word or line its own hard cut to a different background role.",
+  "micro-story": "Return to the same framing before and after one decision. Change one visible detail so the consequence reads immediately.",
+  "ui-demo": "Show one action and its verified result in a code-drawn notes, chat or app scene. Use a vetted screenshot to anchor details when available. Identify a drawn mock-up as illustrative.",
+  "surreal-metaphor": "Set up one impossible image. Resolve it with a hard cut or split that pairs the metaphor with a literal product view.",
+  "lofi-ugc": "Use a plausible phone or fixed camera. Leave in one unforced correction, pause or imperfect arrangement that belongs to the situation.",
+  "stop-motion-collage": "Use hard cuts between object positions to give stills a stepped rhythm. Use vetted photos for a grid or collage if available, or use one tactile material across generated stills.",
+  "music-video": "Repeat an image or gesture to establish a visual beat. On a later beat change one detail to reveal how the product works, even on mute.",
 };
 
 export const formatChecks: Record<ArchetypeId, string> = {
@@ -33,6 +33,15 @@ const profiles: { id: string; cues: RegExp; preferred: ArchetypeId[] }[] = [
     preferred: ["lofi-ugc", "stop-motion-collage", "micro-story"] },
 ];
 
+export function onScreenAssets(input: ConceptStageInput) {
+  const refs = (input.research.references ?? []).flatMap((ref, index) => ref.onScreen ? [{ kind: ref.kind, index }] : []);
+  return {
+    count: refs.length,
+    uiIndexes: refs.filter(({ kind }) => kind === "ui").map(({ index }) => index),
+    collageIndexes: refs.filter(({ kind }) => kind === "product" || kind === "packaging").map(({ index }) => index),
+  };
+}
+
 export function routeFormats(input: ConceptStageInput) {
   const evidence = [input.brief.description, ...input.research.facts, ...input.research.visualDetails].join(" ");
   const ranked = profiles.map(({ id, cues, preferred }) => ({
@@ -40,9 +49,10 @@ export function routeFormats(input: ConceptStageInput) {
     preferred,
     cues: [...new Set((evidence.match(cues) ?? []).map((cue) => cue.toLowerCase()))],
   })).sort((left, right) => right.cues.length - left.cues.length);
-  return ranked[0].cues.length > ranked[1].cues.length
+  const profile = ranked[0].cues.length > ranked[1].cues.length
     ? ranked[0]
     : { id: "open", preferred: [] as ArchetypeId[], cues: [] as string[] };
+  return { ...profile, assets: onScreenAssets(input) };
 }
 
 const genres = [
@@ -74,6 +84,8 @@ export interface Branch {
   archetype?: ArchetypeId;
   genre?: string;
   constraint?: (typeof constraints)[number];
+  antiBrief?: { trope: string | null; instruction: string };
+  actionLed?: true;
 }
 
 export function drawBranches(input: ConceptStageInput, route = routeFormats(input)): Branch[] {
@@ -93,15 +105,28 @@ export function drawBranches(input: ConceptStageInput, route = routeFormats(inpu
 
   const branches: Branch[] = [{ id: "original" }];
   const count = input.budget === "draft" || input.budget === "fast" ? 1 : 3;
+  const assetWeights: Partial<Record<ArchetypeId, number>> = {
+    "ui-demo": route.assets.uiIndexes.length ? 1.5 : 0.9,
+    "stop-motion-collage": route.assets.collageIndexes.length >= 2 ? 1.5 : 0.85,
+  };
   for (let index = 0; index < count; index++) {
-    const weights = remainingFormats.map((format) =>
-      (route.preferred.includes(format) ? 2.5 : 1) / (1 + 3 * (focus.get(format) ?? 0)));
+    const actionLed = index === 0;
+    const weights = remainingFormats.map((format) => {
+      if (actionLed && (format === "macro-product-cinema" || format === "lofi-ugc")) return 0;
+      return (route.preferred.includes(format) ? 2.5 : 1) * (assetWeights[format] ?? 1) / (1 + 3 * (focus.get(format) ?? 0));
+    });
     let ticket = next() * weights.reduce((sum, weight) => sum + weight, 0);
     const chosen = weights.findIndex((weight) => (ticket -= weight) < 0);
     const [archetype] = remainingFormats.splice(chosen, 1);
     const [genre] = remainingGenres.splice(Math.floor(next() * remainingGenres.length), 1);
     const [constraint] = remainingConstraints.splice(Math.floor(next() * remainingConstraints.length), 1);
-    branches.push({ id: `seeded-${index + 1}`, archetype, genre, constraint });
+    branches.push({ id: `seeded-${index + 1}`, archetype, genre, constraint, ...(actionLed ? { actionLed } : {}) });
   }
+  const tropes = (input.research.overusedTropes ?? []).map((trope) => trope.trim()).filter(Boolean);
+  const contrarian = branches[1 + Math.floor(next() * count)];
+  contrarian.antiBrief = {
+    trope: tropes[Math.floor(next() * tropes.length)] ?? null,
+    instruction: "Replace the category's expected opening with a specific, verifiable moment the usual ad would leave out. Name that substitution in sourceBrief. Keep the original brief's objective.",
+  };
   return branches;
 }
